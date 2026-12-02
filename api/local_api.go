@@ -55,7 +55,27 @@ type ShareResult struct {
 	CreatedAt int64  `json:"created_at"`
 	// Reused is true when an existing link was returned rather than a new one
 	// being minted.
-	Reused bool `json:"reused"`
+	Reused bool `json:"reused,omitempty"`
+	// Available reports whether the link can still be served right now: the
+	// file is present in the project work dir and is a regular file. A link
+	// whose file was deleted or renamed keeps its record (so it can still be
+	// revoked) but would 404 for the recipient — the listing has to say so,
+	// otherwise a dead link looks identical to a working one.
+	Available bool `json:"available"`
+	// SessionID and SessionName identify the conversation the link was handed
+	// out from. Empty for CLI-created links and for records written before the
+	// fields existed; Origin ("web"/"cli") keeps those two cases apart.
+	SessionID   string `json:"session_id,omitempty"`
+	SessionName string `json:"session_name,omitempty"`
+	Origin      string `json:"origin,omitempty"`
+	// PinnedAt is when the link was pinned, in Unix nanoseconds; absent means
+	// not pinned.
+	PinnedAt int64 `json:"pinned_at,omitempty"`
+	// Size and ModTime describe the shared file as it is now, so a listing can
+	// show more than the name without a second request. Both are absent when
+	// the file is gone.
+	Size    int64 `json:"size,omitempty"`
+	ModTime int64 `json:"mod_time,omitempty"`
 }
 
 // SendRequest is the JSON body for POST /send.

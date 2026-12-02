@@ -482,7 +482,7 @@ func TestMgmt_SharePreviewServesBytesNotTheViewerPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	ts, store := newShareMgmtServer(t, "tok", map[string]string{"proj": dir})
-	sh, err := store.Create("proj", "notes.md", "notes.md")
+	sh, err := store.Create("proj", "notes.md", "notes.md", ShareMeta{})
 	if err != nil {
 		t.Fatalf("create share: %v", err)
 	}

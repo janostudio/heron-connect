@@ -15,6 +15,7 @@ import CronList from '@/pages/Cron/CronList';
 import SystemConfig from '@/pages/System/Config';
 import ProviderList from '@/pages/Providers/ProviderList';
 import SkillList from '@/pages/Skills/SkillList';
+import ShareList from '@/pages/Shares/ShareList';
 import { ReportsList, ReportPreview } from '@/pages/Reports';
 
 // Guarding a route loses the user's position: without recording it, a login
@@ -44,6 +45,7 @@ export default function App() {
         <Route path="chat/:name/:id" element={<ChatView />} />
         <Route path="sessions" element={<SessionList />} />
         <Route path="cron" element={<CronList />} />
+        <Route path="shares" element={<ShareList />} />
         <Route path="system" element={<SystemConfig />} />
       </Route>
     </Routes>
