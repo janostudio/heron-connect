@@ -9,6 +9,7 @@ import {
 } from './markdownBlocks';
 import type { ChatMsg } from './chatMessage';
 import { formatMessageTime, fullMessageTime } from './messageTime';
+import { ZoomableImage } from '@/components/ZoomableImage';
 
 // MessageRow renders a single chat bubble. It is memoized so that while a turn
 // streams, only the row whose `msg` object actually changed re-renders — the
@@ -90,7 +91,13 @@ function MessageRowInner({ msg, projectName, onOpenFile, onCardAction }: Props) 
                 <div className="flex flex-wrap gap-2">
                   {msg.localMedia?.map((m) =>
                     m.kind === 'image' ? (
-                      <img key={m.id} src={m.dataUrl} alt={m.name} className="max-w-[220px] max-h-[220px] rounded-lg border border-white/20 object-cover" />
+                      <ZoomableImage
+                        key={m.id}
+                        src={m.dataUrl}
+                        alt={m.name}
+                        caption={m.name}
+                        className="max-w-[220px] max-h-[220px] rounded-lg border border-white/20 object-cover"
+                      />
                     ) : (
                       <FileBlock key={m.id} name={m.name} size={m.size} />
                     ),

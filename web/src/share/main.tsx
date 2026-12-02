@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { Download, FileText, Loader2, AlertCircle } from 'lucide-react';
 import { RenderMarkdown } from '@/pages/Chat/markdownBlocks';
 import TextPreview from '@/components/TextPreview';
+import { ZoomableImage } from '@/components/ZoomableImage';
 import { readSharedPreviewChunk } from '@/api/files';
 import {
   decidePreview, forcePreview, formatBytes, isMarkdown,
@@ -250,7 +251,13 @@ function ShareViewer({ meta }: { meta: ShareMeta }) {
           <iframe src={objectUrl} title={name} sandbox="allow-scripts allow-popups allow-forms" className="w-full h-[calc(100dvh-6rem)] rounded-lg border border-gray-200 dark:border-gray-700 bg-white" />
         )}
         {effective.kind === 'image' && (
-          <img src={objectUrl} alt={name} className="max-w-full mx-auto rounded-lg border border-gray-200 dark:border-gray-700" />
+          <ZoomableImage
+            src={objectUrl}
+            alt={name}
+            caption={name}
+            wrapperClassName="block w-fit mx-auto"
+            className="max-w-full rounded-lg border border-gray-200 dark:border-gray-700"
+          />
         )}
         {effective.kind === 'pdf' && (
           <iframe src={objectUrl} title={name} className="w-full h-[80vh] rounded-lg border border-gray-200 dark:border-gray-700" />
