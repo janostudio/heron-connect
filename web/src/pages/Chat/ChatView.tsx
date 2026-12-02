@@ -38,6 +38,7 @@ import { nowStamp } from './messageTime';
 import type { ChatMsg, PickItem } from './chatMessage';
 import { SequenceGuard } from '@/lib/sequenceGuard';
 import TextPreview from '@/components/TextPreview';
+import { ZoomableImage } from '@/components/ZoomableImage';
 import { headFile, readPreviewChunk } from '@/api/files';
 import {
   decidePreview, forcePreview, formatBytes, PREVIEW_LIMITS,
@@ -523,7 +524,13 @@ function FileContentView({ filePath, fileName, onRefreshDirectory, onNavigate, n
                     onNavigate(dx > 0 ? 'prev' : 'next');
                   }}
                 >
-                  <img src={objectUrl} alt={fileName} className="max-h-[70vh] max-w-full rounded-lg" />
+                  <ZoomableImage
+                    src={objectUrl}
+                    alt={fileName}
+                    caption={fileName}
+                    wrapperClassName="max-w-full"
+                    className="max-h-[70vh] max-w-full rounded-lg"
+                  />
                   {onNavigate && nav?.canPrev && (
                     <button
                       type="button"

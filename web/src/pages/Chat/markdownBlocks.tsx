@@ -8,6 +8,7 @@ import type { HistoryAttachment } from './chatMessage';
 import { parseListItemText } from './chatHelpers';
 import { MermaidBlock } from '@/components/MermaidBlock';
 import { CopyButton } from '@/components/CopyButton';
+import { ZoomableImage } from '@/components/ZoomableImage';
 import { REMARK_PLUGINS, REHYPE_PLUGINS, StreamingContext, PRE_CLASS } from '@/components/markdownConfig';
 
 // ── Memoized markdown leaf renderers ─────────────────────────
@@ -119,6 +120,23 @@ const MARKDOWN_CLASS = cn(
   'prose-img:rounded-lg prose-img:shadow-sm',
 );
 
+// MarkdownImage routes `![alt](url)` through the same zoom overlay as every
+// other image surface. react-markdown hands over the parsed props, so the
+// caption prefers `title` (usually a filename added by the writer) over alt.
+function MarkdownImageInner({ src, alt, title }: { src?: string; alt?: string; title?: string }) {
+  if (!src) return null;
+  return (
+    <ZoomableImage
+      src={src}
+      alt={alt || ''}
+      caption={title || alt || ''}
+      wrapperClassName="my-2"
+      className="max-w-full rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm"
+    />
+  );
+}
+const MarkdownImage = memo(MarkdownImageInner);
+
 // Component map for callers WITHOUT a file-open handler (e.g. a markdown file
 // preview). `a` must be the string `'a'`, never `undefined`: hast-util-to-jsx-
 // runtime reads explicit undefined values out of the components map and
@@ -129,6 +147,7 @@ const MD_COMPONENTS_PLAIN = {
   pre: PreBlock as any,
   code: InlineCode as any,
   table: TableBlock as any,
+  img: MarkdownImage as any,
   a: 'a',
 } as any;
 
@@ -143,6 +162,7 @@ const MD_COMPONENTS_PLAIN = {
 export const MD_BASE_COMPONENTS = {
   pre: PreBlock as any,
   code: InlineCode as any,
+  img: MarkdownImage as any,
   a: 'a',
 } as any;
 
@@ -159,6 +179,7 @@ function buildFileComponents(onOpenFile: (path: string, fileName: string) => voi
     pre: PreBlock as any,
     code: InlineCode as any,
     table: TableBlock as any,
+    img: MarkdownImage as any,
     a: ({ href, children, ...props }: any) => (
       <a
         {...props}
@@ -337,7 +358,12 @@ function FileBlockInner({ name, size }: { name: string; size?: number }) {
 export const FileBlock = memo(FileBlockInner);
 
 function ImageBlockInner({ url }: { url: string }) {
-  return <img src={url} alt="" className="max-w-sm rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm" />;
+  return (
+    <ZoomableImage
+      src={url}
+      className="max-w-sm rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm"
+    />
+  );
 }
 export const ImageBlock = memo(ImageBlockInner);
 
@@ -400,7 +426,19 @@ function HistoryImageInner({ project, att }: { project: string; att: HistoryAtta
   if (!src) {
     return <div ref={holderRef} className="w-[120px] h-[80px] rounded-lg bg-gray-100 dark:bg-gray-800/60" />;
   }
-  return <img ref={holderRef as any} src={src} alt={att.name} className="max-w-[220px] max-h-[220px] rounded-lg border border-gray-200 dark:border-gray-700 object-cover" />;
+  // The observer/ref stays on the wrapper: the thumbnail is now a button (for
+  // the zoom overlay), and the ref must keep pointing at the element that is
+  // actually in the layout.
+  return (
+    <div ref={holderRef} className="inline-block">
+      <ZoomableImage
+        src={src}
+        alt={att.name}
+        caption={att.name}
+        className="max-w-[220px] max-h-[220px] rounded-lg border border-gray-200 dark:border-gray-700 object-cover"
+      />
+    </div>
+  );
 }
 export const HistoryImage = memo(HistoryImageInner);
 
