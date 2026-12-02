@@ -55,8 +55,15 @@ func TestTurnRecorder_Prune(t *testing.T) {
 	if err := os.MkdirAll(metricsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	old := filepath.Join(metricsDir, "turns-2020-01-01.jsonl")
-	recent := filepath.Join(metricsDir, "turns-2026-08-31.jsonl")
+	// Prune compares day names against the wall clock, so the two fixtures must
+	// be derived from today rather than hardcoded: a literal "recent" date
+	// silently becomes an expired one once the retention window passes it, and
+	// the test then fails for reasons unrelated to the code under test.
+	day := func(offsetDays int) string {
+		return time.Now().AddDate(0, 0, offsetDays).Format("2006-01-02")
+	}
+	old := filepath.Join(metricsDir, "turns-"+day(-200)+".jsonl")
+	recent := filepath.Join(metricsDir, "turns-"+day(-1)+".jsonl")
 	if err := os.WriteFile(old, []byte("{}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
