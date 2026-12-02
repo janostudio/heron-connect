@@ -302,6 +302,7 @@ func TestShare_ManagementOpsRequireAuth(t *testing.T) {
 	token := createShareViaAPI(t, ts, "tok", "proj", "a.md")
 
 	body, _ := json.Marshal(map[string]string{"project": "proj", "path": "a.md"})
+	pinBody, _ := json.Marshal(map[string]bool{"pinned": true})
 
 	tests := []struct {
 		name, method, path string
@@ -310,6 +311,7 @@ func TestShare_ManagementOpsRequireAuth(t *testing.T) {
 		{"create", http.MethodPost, "/api/v1/share", body},
 		{"list all", http.MethodGet, "/api/v1/share", nil},
 		{"list by project", http.MethodGet, "/api/v1/share?project=proj", nil},
+		{"pin", http.MethodPatch, "/api/v1/share/" + token, pinBody},
 		{"revoke", http.MethodDelete, "/api/v1/share/" + token, nil},
 	}
 	for _, tc := range tests {
@@ -406,7 +408,7 @@ func TestShare_NoDirectoryListingViaShareToken(t *testing.T) {
 	ts, store := newShareMgmtServer(t, "tok", map[string]string{"proj": dir})
 
 	// Bypass the API's validation to simulate a bad/legacy record.
-	sh, err := store.Create("proj", "sub", "sub")
+	sh, err := store.Create("proj", "sub", "sub", ShareMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +449,7 @@ func TestShare_TraversalRecordCannotEscapeWorkDir(t *testing.T) {
 	ts, store := newShareMgmtServer(t, "tok", map[string]string{"proj": workDir})
 
 	for _, rel := range []string{"../secret.txt", "../../secret.txt", "sub/../../secret.txt"} {
-		sh, err := store.Create("proj", rel, "secret.txt")
+		sh, err := store.Create("proj", rel, "secret.txt", ShareMeta{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -628,7 +630,7 @@ func TestShare_ViewerEscapesShareName(t *testing.T) {
 	writeFile(t, dir, name, "x")
 	ts, store := newShareMgmtServer(t, "tok", map[string]string{"proj": dir})
 
-	sh, err := store.Create("proj", name, name)
+	sh, err := store.Create("proj", name, name, ShareMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -797,7 +799,7 @@ func TestShareStore_FindByPath(t *testing.T) {
 	if _, ok := s.FindByPath("proj", "a.md"); ok {
 		t.Fatal("FindByPath on an empty store should miss")
 	}
-	created, err := s.Create("proj", "a.md", "a.md")
+	created, err := s.Create("proj", "a.md", "a.md", ShareMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -824,7 +826,7 @@ func TestShareStore_CreateGetRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sh, err := s.Create("proj", "a/b.md", "b.md")
+	sh, err := s.Create("proj", "a/b.md", "b.md", ShareMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -858,11 +860,11 @@ func TestShareStore_PersistsAcrossReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keep, err := s1.Create("proj", "keep.md", "keep.md")
+	keep, err := s1.Create("proj", "keep.md", "keep.md", ShareMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	drop, err := s1.Create("proj", "drop.md", "drop.md")
+	drop, err := s1.Create("proj", "drop.md", "drop.md", ShareMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -906,10 +908,10 @@ func TestShareStore_ListByProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Create("p1", "a.md", "a.md"); err != nil {
+	if _, err := s.Create("p1", "a.md", "a.md", ShareMeta{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Create("p2", "b.md", "b.md"); err != nil {
+	if _, err := s.Create("p2", "b.md", "b.md", ShareMeta{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -930,7 +932,7 @@ func TestShareStore_DistinctTokens(t *testing.T) {
 	}
 	seen := make(map[string]bool)
 	for i := 0; i < 50; i++ {
-		sh, err := s.Create("proj", "f.md", "f.md")
+		sh, err := s.Create("proj", "f.md", "f.md", ShareMeta{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1134,4 +1136,550 @@ func TestRealHTTPShareFlow(t *testing.T) {
 		t.Fatalf("?raw=1 should return the file, got %q", b2)
 	}
 	t.Log("all three paths correct: browser=page, curl=raw, ?raw=1=raw")
+}
+
+// ── listing ───────────────────────────────────────────────────
+//
+// The Web shares page is a read-only view over this listing, so what it can
+// show is decided here: which records appear, and whether each link still
+// works.
+
+// listSharesViaAPI fetches the authenticated listing as decoded records.
+func listSharesViaAPI(t *testing.T, ts *httptest.Server, token, project string) []map[string]any {
+	t.Helper()
+	path := "/api/v1/share"
+	if project != "" {
+		path += "?project=" + project
+	}
+	resp, raw := doReq(t, http.MethodGet, ts.URL+path, token, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list: %d %s", resp.StatusCode, raw)
+	}
+	var env struct {
+		Data struct {
+			Shares []map[string]any `json:"shares"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	return env.Data.Shares
+}
+
+// TestShare_ListReportsAvailability keeps a dead link visible but flagged.
+//
+// Dropping the record when its file disappears would hide exactly the entries
+// the user needs to clean up, and showing it as healthy would hand out a link
+// that 404s. The record stays; availability says which case it is.
+func TestShare_ListReportsAvailability(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "keep.md", "x")
+	writeFile(t, dir, "gone.md", "x")
+	ts, _ := newShareMgmtServer(t, "tok", map[string]string{"proj": dir})
+
+	createShareViaAPI(t, ts, "tok", "proj", "keep.md")
+	createShareViaAPI(t, ts, "tok", "proj", "gone.md")
+	if err := os.Remove(filepath.Join(dir, "gone.md")); err != nil {
+		t.Fatalf("remove shared file: %v", err)
+	}
+
+	shares := listSharesViaAPI(t, ts, "tok", "proj")
+	if len(shares) != 2 {
+		t.Fatalf("expected both records after deleting one file, got %d: %v", len(shares), shares)
+	}
+	for _, sh := range shares {
+		available, ok := sh["available"].(bool)
+		if !ok {
+			t.Fatalf("every record must report availability, got %v", sh)
+		}
+		switch sh["path"] {
+		case "keep.md":
+			if !available {
+				t.Errorf("keep.md is present, availability should be true")
+			}
+		case "gone.md":
+			if available {
+				t.Errorf("gone.md was deleted, availability should be false")
+			}
+		default:
+			t.Fatalf("unexpected record: %v", sh)
+		}
+	}
+}
+
+// TestShare_ListFiltersByProject pins the switch the page's project selector
+// relies on: one project's records must not leak into another's view.
+func TestShare_ListFiltersByProject(t *testing.T) {
+	dirA, dirB := t.TempDir(), t.TempDir()
+	writeFile(t, dirA, "a.md", "x")
+	writeFile(t, dirB, "b.md", "x")
+	ts, _ := newShareMgmtServer(t, "tok", map[string]string{"projA": dirA, "projB": dirB})
+
+	createShareViaAPI(t, ts, "tok", "projA", "a.md")
+	createShareViaAPI(t, ts, "tok", "projB", "b.md")
+
+	onlyA := listSharesViaAPI(t, ts, "tok", "projA")
+	if len(onlyA) != 1 || onlyA[0]["project"] != "projA" {
+		t.Fatalf("filter by projA returned %v", onlyA)
+	}
+	if all := listSharesViaAPI(t, ts, "tok", ""); len(all) != 2 {
+		t.Fatalf("unfiltered listing should return both records, got %d", len(all))
+	}
+}
+
+// TestShare_CreateReportsAvailable covers the freshly minted link: the create
+// response is what the chat file preview reads, and it must not claim a link
+// is dead just because the listing code path was not involved.
+func TestShare_CreateReportsAvailable(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "notes.md", "x")
+	ts, _ := newShareMgmtServer(t, "tok", map[string]string{"proj": dir})
+
+	body, _ := json.Marshal(map[string]string{"project": "proj", "path": "notes.md"})
+	resp, raw := doReq(t, http.MethodPost, ts.URL+"/api/v1/share", "tok", body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create: %d %s", resp.StatusCode, raw)
+	}
+	var env struct {
+		Data struct {
+			Available *bool `json:"available"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if env.Data.Available == nil || !*env.Data.Available {
+		t.Fatalf("a just-created share must report available=true: %s", raw)
+	}
+}
+
+// ── provenance, pinning, paging ───────────────────────────────
+
+// createShareJSON posts a create request and returns the decoded record.
+func createShareJSON(t *testing.T, ts *httptest.Server, token string, payload map[string]string) map[string]any {
+	t.Helper()
+	body, _ := json.Marshal(payload)
+	resp, raw := doReq(t, http.MethodPost, ts.URL+"/api/v1/share", token, body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create share: %d %s", resp.StatusCode, raw)
+	}
+	var env struct {
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("decode create: %v", err)
+	}
+	return env.Data
+}
+
+// listSharesJSON GETs the listing and returns its three parts.
+func listSharesJSON(t *testing.T, ts *httptest.Server, token, query string) (shares []map[string]any, total int, projects []map[string]any) {
+	t.Helper()
+	url := ts.URL + "/api/v1/share"
+	if query != "" {
+		url += "?" + query
+	}
+	resp, raw := doReq(t, http.MethodGet, url, token, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list shares: %d %s", resp.StatusCode, raw)
+	}
+	var env struct {
+		Data struct {
+			Shares   []map[string]any `json:"shares"`
+			Total    int              `json:"total"`
+			Projects []map[string]any `json:"projects"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	return env.Data.Shares, env.Data.Total, env.Data.Projects
+}
+
+// shareCountsOf returns the availability summary of a listing query.
+func shareCountsOf(t *testing.T, ts *httptest.Server, token, query string) map[string]any {
+	t.Helper()
+	url := ts.URL + "/api/v1/share"
+	if query != "" {
+		url += "?" + query
+	}
+	resp, raw := doReq(t, http.MethodGet, url, token, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list shares: %d %s", resp.StatusCode, raw)
+	}
+	var env struct {
+		Data struct {
+			Counts map[string]any `json:"counts"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("decode counts: %v", err)
+	}
+	return env.Data.Counts
+}
+
+// newShareMgmtServerWithEngines wires a management server that also has the
+// project's session store, which is what provenance validation reads.
+func newShareMgmtServerWithEngines(t *testing.T, token string, projectWorkDir map[string]string) (*httptest.Server, *ShareStore, map[string]*core.Engine) {
+	t.Helper()
+	installFakeSharePage(t)
+	store, err := NewShareStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewShareStore: %v", err)
+	}
+	mgmt := NewManagementServer(0, token, nil)
+	mgmt.SetShareStore(store)
+	engines := make(map[string]*core.Engine, len(projectWorkDir))
+	for name, wd := range projectWorkDir {
+		mgmt.RegisterProjectWorkDir(name, wd)
+		e := core.NewEngine(name, nil, nil, "", core.LangEnglish)
+		mgmt.RegisterEngine(name, e)
+		engines[name] = e
+	}
+	mux := http.NewServeMux()
+	ts := httptest.NewServer(mgmt.buildHandler(mux))
+	t.Cleanup(ts.Close)
+	return ts, store, engines
+}
+
+// TestShare_RecordsVerifiedSession pins the answer to "which conversation
+// handed this link out": the Web UI passes its session along, the server
+// checks it belongs to the project, and the display name comes from the
+// session record so a rename does not leave a stale name behind.
+func TestShare_RecordsVerifiedSession(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "q3.md", "report")
+	ts, _, engines := newShareMgmtServerWithEngines(t, "tok", map[string]string{"proj": dir})
+	sess := engines["proj"].GetSessions().NewSession("web:one", "quarterly review")
+
+	created := createShareJSON(t, ts, "tok", map[string]string{
+		"project":      "proj",
+		"path":         "q3.md",
+		"session_id":   sess.ID,
+		// A name the caller invented must not be what the listing shows.
+		"session_name": "a name the caller made up",
+	})
+	if created["session_id"] != sess.ID {
+		t.Errorf("create response lost session_id: %v", created["session_id"])
+	}
+	if created["session_name"] != "quarterly review" {
+		t.Errorf("session_name = %v, want the server-side name", created["session_name"])
+	}
+	if created["origin"] != "web" {
+		t.Errorf("origin = %v, want web", created["origin"])
+	}
+	// The listing is where the user reads this, so it must survive persistence
+	// rather than only being echoed by the create response.
+	shares, _, _ := listSharesJSON(t, ts, "tok", "project=proj")
+	if len(shares) != 1 || shares[0]["session_id"] != sess.ID {
+		t.Fatalf("listing lost the provenance: %v", shares)
+	}
+}
+
+// TestShare_DropsUnverifiableSession covers the trust boundary: a session id
+// that the project does not know (wrong project, deleted, or simply invented)
+// must not be recorded. The share itself still succeeds — links outlive
+// conversations — but it says "unknown" instead of naming someone else's.
+func TestShare_DropsUnverifiableSession(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "q3.md", "report")
+	ts, _, _ := newShareMgmtServerWithEngines(t, "tok", map[string]string{"proj": dir})
+
+	created := createShareJSON(t, ts, "tok", map[string]string{
+		"project":      "proj",
+		"path":         "q3.md",
+		"session_id":   "fs_not_a_real_session",
+		"session_name": "someone else's conversation",
+	})
+	if _, ok := created["session_id"]; ok {
+		t.Errorf("an unverifiable session must be dropped, got %v", created["session_id"])
+	}
+	if _, ok := created["session_name"]; ok {
+		t.Errorf("an unverifiable session name must be dropped, got %v", created["session_name"])
+	}
+	if created["origin"] != "web" {
+		t.Errorf("origin = %v, want web", created["origin"])
+	}
+}
+
+// TestShare_ForgottenSessionWhenProjectHasNoEngine covers the same boundary one
+// step earlier: without a session store to check against, nothing can be
+// verified, so nothing is recorded.
+func TestShare_ForgottenSessionWhenProjectHasNoEngine(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "q3.md", "report")
+	ts, _ := newShareMgmtServer(t, "tok", map[string]string{"proj": dir})
+
+	created := createShareJSON(t, ts, "tok", map[string]string{
+		"project":    "proj",
+		"path":       "q3.md",
+		"session_id": "fs_test_session",
+	})
+	if _, ok := created["session_id"]; ok {
+		t.Errorf("a session that cannot be verified must not be recorded: %v", created)
+	}
+}
+
+// TestShare_CLIOriginIsRecorded keeps the two entry points distinguishable: a
+// link minted from the terminal has no conversation, and saying so is better
+// than showing an empty "session" cell.
+func TestShare_CLIOriginIsRecorded(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "a.md", "x")
+	store, err := NewShareStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewShareStore: %v", err)
+	}
+	mgmt := NewManagementServer(0, "tok", nil)
+	mgmt.SetShareStore(store)
+	mgmt.RegisterProjectWorkDir("proj", dir)
+
+	res, err := mgmt.CreateShare("proj", "a.md")
+	if err != nil {
+		t.Fatalf("CreateShare: %v", err)
+	}
+	if res.Origin != "cli" {
+		t.Errorf("origin = %q, want cli", res.Origin)
+	}
+	if res.SessionID != "" || res.SessionName != "" {
+		t.Errorf("a CLI share has no session, got %q / %q", res.SessionID, res.SessionName)
+	}
+}
+
+// TestShare_ListReportsFileMetadata covers the size/mtime the page shows: they
+// come from the same probe as availability, so a live file must carry both and
+// a missing one must carry neither.
+func TestShare_ListReportsFileMetadata(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "q3.md", "0123456789")
+	writeFile(t, dir, "gone.md", "x")
+	ts, _ := newShareMgmtServer(t, "tok", map[string]string{"proj": dir})
+
+	createShareViaAPI(t, ts, "tok", "proj", "q3.md")
+	createShareViaAPI(t, ts, "tok", "proj", "gone.md")
+	if err := os.Remove(filepath.Join(dir, "gone.md")); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	shares, _, _ := listSharesJSON(t, ts, "tok", "project=proj")
+	for _, sh := range shares {
+		switch sh["path"] {
+		case "q3.md":
+			size, _ := sh["size"].(float64)
+			if int64(size) != 10 {
+				t.Errorf("size = %v, want 10", sh["size"])
+			}
+			if mt, _ := sh["mod_time"].(float64); mt <= 0 {
+				t.Errorf("mod_time = %v, want a positive timestamp", sh["mod_time"])
+			}
+		case "gone.md":
+			if _, ok := sh["size"]; ok {
+				t.Errorf("a missing file must not report a size: %v", sh)
+			}
+		}
+	}
+}
+
+// TestShare_PinSurvivesRestartAndSortsFirst checks pinning at the store level:
+// it is stored on the record (so it survives a restart) and it reorders the
+// listing without touching the creation time.
+func TestShare_PinSurvivesRestartAndSortsFirst(t *testing.T) {
+	dataDir := t.TempDir()
+	s1, err := NewShareStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewShareStore: %v", err)
+	}
+	older, err := s1.Create("proj", "a.md", "a.md", ShareMeta{})
+	if err != nil {
+		t.Fatalf("create a: %v", err)
+	}
+	if _, err := s1.Create("proj", "b.md", "b.md", ShareMeta{}); err != nil {
+		t.Fatalf("create b: %v", err)
+	}
+
+	if _, ok, err := s1.SetPinned(older.Token, true); err != nil || !ok {
+		t.Fatalf("SetPinned: ok=%v err=%v", ok, err)
+	}
+
+	// Reload from disk: a pin that only lives in memory is a bug that shows up
+	// as "my pinned link moved back" after a restart.
+	s2, err := NewShareStore(dataDir)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	got, ok := s2.Get(older.Token)
+	if !ok || got.PinnedAt == 0 {
+		t.Fatalf("pin did not survive the reload: %+v", got)
+	}
+	list := s2.ListByProject("proj")
+	if list[0].Token != older.Token {
+		t.Fatalf("pinned share should sort first, got %v", list[0].RelPath)
+	}
+
+	if _, ok, err := s2.SetPinned(older.Token, false); err != nil || !ok {
+		t.Fatalf("unpin: ok=%v err=%v", ok, err)
+	}
+	if got, _ := s2.Get(older.Token); got.PinnedAt != 0 {
+		t.Errorf("unpin should clear the timestamp, got %d", got.PinnedAt)
+	}
+}
+
+// TestShare_PinEndpoint covers the HTTP surface of pinning.
+func TestShare_PinEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "a.md", "x")
+	ts, _ := newShareMgmtServer(t, "tok", map[string]string{"proj": dir})
+	token := createShareViaAPI(t, ts, "tok", "proj", "a.md")
+
+	pinned := true
+	body, _ := json.Marshal(map[string]any{"pinned": pinned})
+	resp, raw := doReq(t, http.MethodPatch, ts.URL+"/api/v1/share/"+token, "tok", body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("pin: %d %s", resp.StatusCode, raw)
+	}
+	shares, _, _ := listSharesJSON(t, ts, "tok", "")
+	if len(shares) != 1 {
+		t.Fatalf("expected one share, got %d", len(shares))
+	}
+	if pa, _ := shares[0]["pinned_at"].(float64); pa <= 0 {
+		t.Errorf("listing should carry pinned_at, got %v", shares[0]["pinned_at"])
+	}
+
+	// Missing body field is a caller bug, not a silent unpin.
+	resp, _ = doReq(t, http.MethodPatch, ts.URL+"/api/v1/share/"+token, "tok", []byte(`{}`))
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("PATCH without pinned = %d, want 400", resp.StatusCode)
+	}
+	// Unknown token must not look like success.
+	resp, _ = doReq(t, http.MethodPatch, ts.URL+"/api/v1/share/nope", "tok", body)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("PATCH unknown token = %d, want 404", resp.StatusCode)
+	}
+}
+
+// TestShare_ListPaginatesAndFilters exercises the query surface the page uses:
+// page window, status filter and per-project facet counts.
+func TestShare_ListPaginatesAndFilters(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"one.md", "two.md", "three.md"} {
+		writeFile(t, dir, name, "x")
+	}
+	ts, _ := newShareMgmtServer(t, "tok", map[string]string{"proj": dir})
+	for _, name := range []string{"one.md", "two.md", "three.md"} {
+		createShareViaAPI(t, ts, "tok", "proj", name)
+	}
+	if err := os.Remove(filepath.Join(dir, "three.md")); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	shares, total, projects := listSharesJSON(t, ts, "tok", "project=proj")
+	if len(shares) != 3 || total != 3 {
+		t.Fatalf("full listing = %d (total %d), want 3/3", len(shares), total)
+	}
+	if len(projects) != 1 || projects[0]["project"] != "proj" {
+		t.Fatalf("project facet = %v", projects)
+	}
+	if n, _ := projects[0]["count"].(float64); int(n) != 3 {
+		t.Errorf("facet count = %v, want 3", projects[0]["count"])
+	}
+
+	// Availability filter: the record survives, but only the dead one matches.
+	missing, missingTotal, missingProjects := listSharesJSON(t, ts, "tok", "project=proj&status=missing")
+	if len(missing) != 1 || missingTotal != 1 {
+		t.Fatalf("status=missing returned %d (total %d), want 1/1", len(missing), missingTotal)
+	}
+	// Facets describe the project, not the filtered subset — otherwise the
+	// dropdown would shrink every time a filter is applied.
+	if n, _ := missingProjects[0]["count"].(float64); int(n) != 3 {
+		t.Errorf("facet count under a status filter = %v, want 3", missingProjects[0]["count"])
+	}
+	// The header summary describes the scope too, so "2 available / 1 missing"
+	// stays readable while "missing" is selected.
+	summary := shareCountsOf(t, ts, "tok", "project=proj&status=missing")
+	if n, _ := summary["total"].(float64); int(n) != 3 {
+		t.Errorf("counts.total = %v, want 3", summary["total"])
+	}
+	if n, _ := summary["missing"].(float64); int(n) != 1 {
+		t.Errorf("counts.missing = %v, want 1", summary["missing"])
+	}
+	if n, _ := summary["available"].(float64); int(n) != 2 {
+		t.Errorf("counts.available = %v, want 2", summary["available"])
+	}
+
+	// Paging.
+	page, pageTotal, _ := listSharesJSON(t, ts, "tok", "project=proj&offset=0&limit=2")
+	if len(page) != 2 || pageTotal != 3 {
+		t.Fatalf("page 1 = %d (total %d), want 2/3", len(page), pageTotal)
+	}
+	last, _, _ := listSharesJSON(t, ts, "tok", "project=proj&offset=2&limit=2")
+	if len(last) != 1 {
+		t.Fatalf("page 2 = %d, want 1", len(last))
+	}
+
+	// Free-text filter over name and path, case-insensitive.
+	hit, hitTotal, _ := listSharesJSON(t, ts, "tok", "project=proj&q=TWO")
+	if len(hit) != 1 || hitTotal != 1 {
+		t.Fatalf("q=TWO returned %d (total %d), want 1/1", len(hit), hitTotal)
+	}
+
+	// A bad limit must not cost the caller the page.
+	fallback, fallbackTotal, _ := listSharesJSON(t, ts, "tok", "project=proj&limit=abc")
+	if len(fallback) != 3 || fallbackTotal != 3 {
+		t.Fatalf("limit=abc = %d (total %d), want 3/3", len(fallback), fallbackTotal)
+	}
+}
+
+// TestShare_ListFiltersBySession backs the "files shared from this
+// conversation" view: a session filter must not leak other sessions' links.
+func TestShare_ListFiltersBySession(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "a.md", "x")
+	writeFile(t, dir, "b.md", "x")
+	ts, _, engines := newShareMgmtServerWithEngines(t, "tok", map[string]string{"proj": dir})
+	sessions := engines["proj"].GetSessions()
+	one := sessions.NewSession("web:one", "one")
+	two := sessions.NewSession("web:two", "two")
+
+	createShareJSON(t, ts, "tok", map[string]string{
+		"project": "proj", "path": "a.md", "session_id": one.ID,
+	})
+	createShareJSON(t, ts, "tok", map[string]string{
+		"project": "proj", "path": "b.md", "session_id": two.ID,
+	})
+
+	shares, total, _ := listSharesJSON(t, ts, "tok", "project=proj&session_id="+one.ID)
+	if len(shares) != 1 || total != 1 || shares[0]["path"] != "a.md" {
+		t.Fatalf("session filter returned %v (total %d)", shares, total)
+	}
+}
+
+// TestShare_PinOrderIsNewestFirst covers pinning two links back to back: the
+// order is the pin time, so second-resolution timestamps would tie and fall
+// back to creation time, showing the older pin first.
+func TestShare_PinOrderIsNewestFirst(t *testing.T) {
+	s, err := NewShareStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewShareStore: %v", err)
+	}
+	a, err := s.Create("proj", "a.md", "a.md", ShareMeta{})
+	if err != nil {
+		t.Fatalf("create a: %v", err)
+	}
+	b, err := s.Create("proj", "b.md", "b.md", ShareMeta{})
+	if err != nil {
+		t.Fatalf("create b: %v", err)
+	}
+
+	if _, ok, err := s.SetPinned(a.Token, true); err != nil || !ok {
+		t.Fatalf("pin a: ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := s.SetPinned(b.Token, true); err != nil || !ok {
+		t.Fatalf("pin b: ok=%v err=%v", ok, err)
+	}
+
+	list := s.ListByProject("proj")
+	if len(list) != 2 || list[0].Token != b.Token || list[1].Token != a.Token {
+		t.Fatalf("expected the most recently pinned link first, got %s then %s",
+			list[0].RelPath, list[1].RelPath)
+	}
 }

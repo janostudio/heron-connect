@@ -27,6 +27,29 @@ type FileShare struct {
 	RelPath   string `json:"rel_path"`
 	FileName  string `json:"file_name"`
 	CreatedAt int64  `json:"created_at"`
+	// SessionID and SessionName record which conversation handed the link out.
+	// Empty for links minted from the CLI and for records written before the
+	// fields existed — both read as "origin unknown" rather than as an error.
+	SessionID   string `json:"session_id,omitempty"`
+	SessionName string `json:"session_name,omitempty"`
+	// Origin is "web" or "cli". Kept separate from SessionID so a CLI-created
+	// link is still attributable ("命令行") without inventing a session.
+	Origin string `json:"origin,omitempty"`
+	// PinnedAt is when the link was pinned, in Unix nanoseconds; 0 means not
+	// pinned. Nanoseconds rather than seconds because two links can be pinned
+	// within the same second while the listing orders by this value — at
+	// second resolution that tie would silently fall back to creation time and
+	// show the older pin first.
+	PinnedAt int64 `json:"pinned_at,omitempty"`
+}
+
+// ShareMeta carries the optional provenance of a new share. Kept out of the
+// positional arguments so callers that do not know (or care) where the link
+// was requested from stay readable.
+type ShareMeta struct {
+	SessionID   string
+	SessionName string
+	Origin      string
 }
 
 // ShareStore persists file shares to <dataDir>/shares/shares.json.
@@ -99,15 +122,18 @@ func (s *ShareStore) save() error {
 // Create mints a share for one file and persists it. relPath must already be
 // a project-relative, slash-separated path as served by the files endpoint;
 // the caller is responsible for having validated that the file exists.
-func (s *ShareStore) Create(project, relPath, fileName string) (*FileShare, error) {
+func (s *ShareStore) Create(project, relPath, fileName string, meta ShareMeta) (*FileShare, error) {
 	relPath = strings.TrimPrefix(filepath.ToSlash(relPath), "/")
 
 	sh := &FileShare{
-		Token:     core.GenerateToken(16),
-		Project:   project,
-		RelPath:   relPath,
-		FileName:  fileName,
-		CreatedAt: time.Now().Unix(),
+		Token:       core.GenerateToken(16),
+		Project:     project,
+		RelPath:     relPath,
+		FileName:    fileName,
+		CreatedAt:   time.Now().Unix(),
+		SessionID:   strings.TrimSpace(meta.SessionID),
+		SessionName: strings.TrimSpace(meta.SessionName),
+		Origin:      strings.TrimSpace(meta.Origin),
 	}
 
 	s.mu.Lock()
@@ -153,11 +179,11 @@ func (s *ShareStore) FindByPath(project, relPath string) (*FileShare, bool) {
 // Sharing is idempotent by design: the same file handed out twice would give
 // the caller two indistinguishable links, and revoking one would leave the
 // other silently working. reused reports which happened so callers can say so.
-func (s *ShareStore) CreateOrReuse(project, relPath, fileName string) (sh *FileShare, reused bool, err error) {
+func (s *ShareStore) CreateOrReuse(project, relPath, fileName string, meta ShareMeta) (sh *FileShare, reused bool, err error) {
 	if existing, ok := s.FindByPath(project, relPath); ok {
 		return existing, true, nil
 	}
-	sh, err = s.Create(project, relPath, fileName)
+	sh, err = s.Create(project, relPath, fileName, meta)
 	return sh, false, err
 }
 
@@ -186,8 +212,12 @@ func (s *ShareStore) Revoke(token string) bool {
 	return true
 }
 
-// ListByProject returns every share for a project, newest first. An empty
-// project returns all shares.
+// ListByProject returns every share for a project, pinned first (most recently
+// pinned at the top), then newest first. An empty project returns all shares.
+//
+// Pinning has to survive a restart, so it is stored on the record rather than
+// kept in the UI; the ordering lives here so the CLI, the socket API and the
+// web page all agree on what "first" means.
 func (s *ShareStore) ListByProject(project string) []*FileShare {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -199,10 +229,49 @@ func (s *ShareStore) ListByProject(project string) []*FileShare {
 		out = append(out, sh)
 	}
 	sort.Slice(out, func(i, j int) bool {
+		pi, pj := out[i].PinnedAt, out[j].PinnedAt
+		if (pi > 0) != (pj > 0) {
+			return pi > 0
+		}
+		if pi != pj {
+			return pi > pj
+		}
 		if out[i].CreatedAt != out[j].CreatedAt {
 			return out[i].CreatedAt > out[j].CreatedAt
 		}
 		return out[i].Token < out[j].Token
 	})
 	return out
+}
+
+// SetPinned pins or unpins a share and reports the resulting record.
+//
+// Unpinning clears the timestamp instead of keeping it, so a link that was
+// pinned once and released does not silently jump above newer links the next
+// time anything is pinned. Returns ok=false when the token is unknown, and an
+// error when the new state could not be written — the in-memory value is
+// rolled back in that case, so "success" always means "it will survive a
+// restart".
+func (s *ShareStore) SetPinned(token string, pinned bool) (sh *FileShare, ok bool, err error) {
+	s.mu.Lock()
+	sh, ok = s.shares[token]
+	if !ok {
+		s.mu.Unlock()
+		return nil, false, nil
+	}
+	prev := sh.PinnedAt
+	if pinned {
+		sh.PinnedAt = time.Now().UnixNano()
+	} else {
+		sh.PinnedAt = 0
+	}
+	s.mu.Unlock()
+
+	if err := s.save(); err != nil {
+		s.mu.Lock()
+		sh.PinnedAt = prev
+		s.mu.Unlock()
+		return nil, true, err
+	}
+	return sh, true, nil
 }

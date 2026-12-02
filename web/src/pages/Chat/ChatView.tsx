@@ -23,6 +23,7 @@ import { type SlashCommand, slashCommands } from './CommandPalette';
 import SessionDrawer from './SessionDrawer';
 import CommandResultPanel, { type CommandResult } from './CommandResultPanel';
 import RenameSessionModal from './RenameSessionModal';
+import SessionSharesModal from './SessionSharesModal';
 import MessageRow from './MessageRow';
 import ChatComposer, { type ChatComposerHandle } from './ChatComposer';
 import PromptList from './PromptList';
@@ -570,7 +571,7 @@ function encodeRelPath(rel: string): string {
   return rel.split('/').map((s) => encodeURIComponent(s)).join('/');
 }
 
-function ProjectFileBrowser({ open, projectName, sessionId, onClose, onInsertFile, previewWidth, isDesktop, onResizeStart, targetFile }: {
+function ProjectFileBrowser({ open, projectName, sessionId, sessionName, onClose, onInsertFile, previewWidth, isDesktop, onResizeStart, targetFile }: {
   open: boolean;
   projectName: string;
   // Conversation this browser belongs to: the remembered position is stored
@@ -578,6 +579,9 @@ function ProjectFileBrowser({ open, projectName, sessionId, onClose, onInsertFil
   // file. The parent remounts the browser per conversation (see its `key`),
   // which is what makes this take effect.
   sessionId: string;
+  // Display name of the same conversation, recorded with a share so the
+  // sharing list can name where a link came from instead of showing an id.
+  sessionName?: string;
   onClose: () => void;
   onInsertFile?: (relPath: string) => void;
   previewWidth: number;
@@ -592,6 +596,7 @@ function ProjectFileBrowser({ open, projectName, sessionId, onClose, onInsertFil
   // Remember the last browsed directory + selected file per conversation so the
   // browser re-opens where the user left off instead of the project root.
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const browseKey = useMemo(() => fileBrowserKey(projectName, sessionId), [projectName, sessionId]);
   const remembered = useMemo(() => loadLS<{ path?: string; fileName?: string }>(browseKey), [browseKey]);
 
@@ -660,7 +665,10 @@ function ProjectFileBrowser({ open, projectName, sessionId, onClose, onInsertFil
     setShareBusy(true);
     setShareError('');
     try {
-      const info = await createShare(projectName, currentFileRel);
+      const info = await createShare(projectName, currentFileRel, {
+        id: sessionId,
+        name: sessionName,
+      });
       setShare(info);
       await copyShareLink(info.url);
     } catch (e: any) {
@@ -668,7 +676,7 @@ function ProjectFileBrowser({ open, projectName, sessionId, onClose, onInsertFil
     } finally {
       setShareBusy(false);
     }
-  }, [currentFileRel, projectName, copyShareLink]);
+  }, [currentFileRel, projectName, sessionId, sessionName, copyShareLink]);
 
   const revokeCurrentShare = useCallback(async () => {
     if (!share) return;
@@ -1050,6 +1058,15 @@ function ProjectFileBrowser({ open, projectName, sessionId, onClose, onInsertFil
                     {t('chat.share.copyLink')}
                   </button>
                 </div>
+                {/* A link that has been handed out is easy to forget. This is
+                    the way out of the single-file view into the full list. */}
+                <button
+                  type="button"
+                  onClick={() => navigate('/shares')}
+                  className="text-[11px] text-accent hover:underline"
+                >
+                  {t('chat.share.viewAll')}
+                </button>
               </div>
             )}
           </div>
@@ -1196,6 +1213,8 @@ export default function ChatView() {
 
   // Rename session modal target (null = closed)
   const [renameTarget, setRenameTarget] = useState<Session | null>(null);
+  // "Files shared from this conversation" modal.
+  const [sessionSharesOpen, setSessionSharesOpen] = useState(false);
 
   const messagesEnd = useRef<HTMLDivElement>(null);
   // Imperative handle on the composer: the project file browser needs to seed
@@ -2224,6 +2243,14 @@ export default function ChatView() {
                       {currentSession.pinned ? <PinOff size={13} /> : <Pin size={13} />}
                       {currentSession.pinned ? t('sessions.unpin') : t('sessions.pin')}
                     </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => { setSessionMenuOpen(false); setSessionSharesOpen(true); }}
+                      className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-white/[0.08] transition-colors"
+                    >
+                      <Share2 size={13} /> {t('chat.sessionShares.title')}
+                    </button>
                   </div>
                 </>
               )}
@@ -2372,6 +2399,7 @@ export default function ChatView() {
           key={viewedId || 'draft'}
           projectName={projectName || ''}
           sessionId={viewedId}
+          sessionName={currentSession ? sessionTitle(currentSession) : undefined}
           targetFile={browserTarget}
           onClose={() => setFileBrowserOpen(false)}
           onInsertFile={(relPath) => {
@@ -2393,6 +2421,13 @@ export default function ChatView() {
           onSaved={(newName) => handleSessionRenamed(renameTarget, newName)}
         />
       )}
+
+      <SessionSharesModal
+        open={sessionSharesOpen}
+        project={projectName || ''}
+        sessionId={viewedId}
+        onClose={() => setSessionSharesOpen(false)}
+      />
     </div>
   );
 }

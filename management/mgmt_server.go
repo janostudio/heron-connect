@@ -759,7 +759,7 @@ func (m *ManagementServer) handleFile(w http.ResponseWriter, r *http.Request) {
 		mgmtError(w, http.StatusInternalServerError, "stat file failed")
 		return
 	}
-	if st.IsDir() {
+	if !st.Mode().IsRegular() {
 		rootAbs := filepath.Dir(full)
 		// handleDirListing needs the work-dir root to compute the relative
 		// path it reports; recover it from the resolved path's root segment.
@@ -857,6 +857,7 @@ func (m *ManagementServer) resolveProjectFile(project, rel string) (string, erro
 //   HEAD   /api/v1/share/<token>   -> its size and type   (PUBLIC)
 //   POST   /api/v1/share           -> create a share      (auth)
 //   GET    /api/v1/share?project=X -> list shares         (auth)
+//   PATCH  /api/v1/share/<token>   -> pin/unpin a share   (auth)
 //   DELETE /api/v1/share/<token>   -> revoke a share      (auth)
 //
 // Only the two token-bearing read verbs are public: HEAD exposes nothing GET
@@ -901,6 +902,8 @@ func (m *ManagementServer) handleShareRoutes(w http.ResponseWriter, r *http.Requ
 		m.createShare(w, r)
 	case r.Method == http.MethodDelete && token != "":
 		m.revokeShare(w, token)
+	case r.Method == http.MethodPatch && token != "":
+		m.pinShare(w, r, token)
 	default:
 		mgmtError(w, http.StatusMethodNotAllowed, "unsupported share operation")
 	}
@@ -940,7 +943,7 @@ func (m *ManagementServer) serveShare(w http.ResponseWriter, r *http.Request, to
 	}
 	// A share grants exactly one file. Never expose a directory listing or a
 	// directory stream, even if a directory was somehow shared.
-	if st.IsDir() {
+	if !st.Mode().IsRegular() {
 		mgmtError(w, http.StatusNotFound, "shared file is not available")
 		return
 	}
@@ -1061,62 +1064,33 @@ func injectShareData(page []byte, sh *FileShare, name, contentType string) []byt
 }
 
 // createShare mints a link for an existing file. POST /api/v1/share
-// body: {"project": "...", "path": "agents/x.md"}
+// body: {"project": "...", "path": "agents/x.md", "session_id": "...", "session_name": "..."}
+//
+// The session fields are provenance only: they let the listing show which
+// conversation handed the link out and link back to it. They are optional, so
+// a caller that does not know (or a script) simply omits them.
 func (m *ManagementServer) createShare(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Project string `json:"project"`
-		Path    string `json:"path"`
+		Project     string `json:"project"`
+		Path        string `json:"path"`
+		SessionID   string `json:"session_id"`
+		SessionName string `json:"session_name"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		mgmtError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	req.Project = strings.TrimSpace(req.Project)
-	if req.Project == "" {
-		mgmtError(w, http.StatusBadRequest, "project is required")
-		return
-	}
-	rel := strings.TrimPrefix(strings.TrimSpace(req.Path), "/")
-	if rel == "" {
-		mgmtError(w, http.StatusBadRequest, "path is required")
-		return
-	}
 
-	full, err := m.resolveProjectFile(req.Project, rel)
-	if err != nil {
-		mgmtError(w, resolveErrStatus(err), err.Error())
-		return
-	}
-	// Refuse to mint a link for something that cannot be served. Sharing a
-	// directory is not supported (a share is one file) and a missing path
-	// would produce a link that 404s forever.
-	st, err := os.Stat(full)
-	if err != nil {
-		mgmtError(w, http.StatusNotFound, "file not found")
-		return
-	}
-	if st.IsDir() {
-		mgmtError(w, http.StatusBadRequest, "only files can be shared, not directories")
-		return
-	}
-
-	sh, err := m.CreateShare(req.Project, rel)
+	res, err := m.CreateShareFrom(req.Project, req.Path, ShareMeta{
+		SessionID:   req.SessionID,
+		SessionName: req.SessionName,
+		Origin:      "web",
+	})
 	if err != nil {
 		mgmtError(w, shareErrStatus(err), err.Error())
 		return
 	}
-
-	mgmtJSON(w, http.StatusOK, map[string]any{
-		"token":      sh.Token,
-		"url":        sh.URL,
-		"project":    sh.Project,
-		"path":       sh.Path,
-		"file_name":  sh.FileName,
-		"created_at": sh.CreatedAt,
-		// True when an existing link was returned instead of minting a new
-		// one, so callers can tell "already shared" from "just shared".
-		"reused": sh.Reused,
-	})
+	mgmtJSON(w, http.StatusOK, res)
 }
 
 // CreateShare validates a project-relative path and returns its share, minting
@@ -1128,6 +1102,13 @@ func (m *ManagementServer) createShare(w http.ResponseWriter, r *http.Request) {
 // different validation of an attacker-influenced path is exactly how a
 // traversal hole appears.
 func (m *ManagementServer) CreateShare(project, path string) (*api.ShareResult, error) {
+	return m.CreateShareFrom(project, path, ShareMeta{Origin: "cli"})
+}
+
+// CreateShareFrom is CreateShare with provenance attached — the Web UI passes
+// the conversation the link was handed out from, so the listing can point back
+// at it later.
+func (m *ManagementServer) CreateShareFrom(project, path string, meta ShareMeta) (*api.ShareResult, error) {
 	if m.shareStore == nil {
 		return nil, fmt.Errorf("file sharing is not enabled")
 	}
@@ -1151,29 +1132,237 @@ func (m *ManagementServer) CreateShare(project, path string) (*api.ShareResult, 
 	if err != nil {
 		return nil, fmt.Errorf("file not found")
 	}
-	if st.IsDir() {
-		return nil, fmt.Errorf("only files can be shared, not directories")
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("only files can be shared, not directories or special files")
+	}
+	// A regular file can still be unreadable. Minting a link for it would
+	// report success and then hand out a URL that fails for the recipient, so
+	// refuse now instead. This is the same probe the listing uses.
+	probe := probeShareFile(full)
+	if !probe.Available {
+		return nil, fmt.Errorf("file is not readable")
 	}
 
-	sh, reused, err := m.shareStore.CreateOrReuse(project, rel, filepath.Base(full))
+	meta = m.resolveShareMeta(project, meta)
+
+	sh, reused, err := m.shareStore.CreateOrReuse(project, rel, filepath.Base(full), meta)
 	if err != nil {
 		return nil, fmt.Errorf("failed to persist share: %w", err)
 	}
-	return toAPIResult(sh, reused), nil
+	res := toAPIResult(sh, reused)
+	// The file was stat'ed and opened just above, so a freshly returned share
+	// is by definition available; the probe already carries its size and mtime.
+	res.Available = true
+	res.Size = probe.Size
+	res.ModTime = probe.ModTime
+	return res, nil
+}
+
+// resolveShareMeta validates the provenance a caller supplied.
+//
+// The session id arrives in a request body, so it cannot be trusted as-is:
+// recording an arbitrary id would let one conversation claim another's link,
+// which is the whole value of the field. It is checked against the project's
+// own sessions and the display name is taken from the session record rather
+// than from the request — so a caller can only ever omit provenance, never
+// forge it.
+//
+// An unknown session is not an error: links outlive conversations, and
+// refusing to share a file because its conversation was cleaned up would be
+// worse than recording "unknown". Origin is kept either way.
+func (m *ManagementServer) resolveShareMeta(project string, meta ShareMeta) ShareMeta {
+	meta.SessionID = strings.TrimSpace(meta.SessionID)
+	meta.SessionName = strings.TrimSpace(meta.SessionName)
+	meta.Origin = strings.TrimSpace(meta.Origin)
+	if meta.SessionID == "" {
+		meta.SessionName = ""
+		return meta
+	}
+
+	m.mu.RLock()
+	engine := m.engines[project]
+	m.mu.RUnlock()
+	if engine == nil {
+		meta.SessionID, meta.SessionName = "", ""
+		return meta
+	}
+	s := engine.GetSessions().FindByID(meta.SessionID)
+	if s == nil {
+		meta.SessionID, meta.SessionName = "", ""
+		return meta
+	}
+	// The name is whatever the server has now; a name sent by the caller is
+	// discarded, because it would otherwise outlive a rename and drift from
+	// the conversation it points at.
+	meta.SessionName = normalizeSessionName(s.Snapshot().Name)
+	return meta
+}
+
+// shareFileProbe is what the file system says about a shared path right now.
+type shareFileProbe struct {
+	Available bool
+	Size      int64
+	ModTime   int64
+}
+
+// probeShareFile answers "could serveShare stream this right now, and how big
+// is it".
+//
+// Availability and shareability mean the same thing on purpose — a link is
+// only useful if serveShare could stream it — so both the create path and the
+// listing go through this one probe rather than two similar checks that could
+// drift apart. The IsRegular test must come first: opening a FIFO blocks until
+// a writer appears, which would hang the caller.
+func probeShareFile(path string) shareFileProbe {
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return shareFileProbe{}
+	}
+	// Opening catches a file that exists but cannot be read (permissions
+	// changed after sharing), which is the only way to tell it from a good one.
+	f, err := os.Open(path)
+	if err != nil {
+		return shareFileProbe{}
+	}
+	f.Close()
+	return shareFileProbe{Available: true, Size: st.Size(), ModTime: st.ModTime().Unix()}
 }
 
 // ListShares returns shares, optionally filtered to one project. Implements
 // api.ShareService.
+//
+// The socket API is what the CLI prints, so it stays unpaginated: the CLI
+// formats its own output and paging a terminal listing is the terminal's job.
 func (m *ManagementServer) ListShares(project string) ([]api.ShareResult, error) {
 	if m.shareStore == nil {
 		return nil, fmt.Errorf("file sharing is not enabled")
 	}
-	shares := m.shareStore.ListByProject(project)
-	out := make([]api.ShareResult, 0, len(shares))
-	for _, sh := range shares {
-		out = append(out, *toAPIResult(sh, false))
+	return m.listShareRecords(shareListQuery{Project: strings.TrimSpace(project)}).Records, nil
+}
+
+// shareListQuery is the filter set behind the listing. Zero values mean "no
+// filter"; Limit 0 means "everything".
+type shareListQuery struct {
+	Project   string
+	Status    string // "", "available" or "missing"
+	Query     string // case-insensitive substring of the file name or path
+	SessionID string
+	Offset    int
+	Limit     int
+}
+
+// shareProjectCount is one entry of the project facet the page renders as a
+// filter dropdown carrying per-project totals.
+type shareProjectCount struct {
+	Project string `json:"project"`
+	Count   int    `json:"count"`
+}
+
+// shareCounts summarises the filtered scope by availability.
+//
+// Computed next to the page instead of on the client so the header keeps
+// describing the same scope while the user toggles the status filter: the
+// numbers must not shrink to "1" the moment "missing" is selected.
+type shareCounts struct {
+	Total     int `json:"total"`
+	Available int `json:"available"`
+	Missing   int `json:"missing"`
+}
+
+// shareListResult is one page plus the numbers the page header and the project
+// dropdown render.
+type shareListResult struct {
+	Records  []api.ShareResult
+	Total    int
+	Projects []shareProjectCount
+	Counts   shareCounts
+}
+
+// listShareRecords applies the listing filters and returns one page.
+//
+// The order is deliberate: the cheap string filters run first so the project
+// facet and count summaries stay independent of the status filter, the file
+// system probe runs only on records that survived them, and pagination is last
+// so Total describes the filtered set rather than the whole store. A record
+// whose file is gone is never dropped — it is returned with Available=false.
+func (m *ManagementServer) listShareRecords(q shareListQuery) shareListResult {
+	all := m.shareStore.ListByProject("")
+	needle := strings.ToLower(strings.TrimSpace(q.Query))
+	perProject := make(map[string]int, len(all))
+
+	out := make([]api.ShareResult, 0, len(all))
+	var counts shareCounts
+	for _, sh := range all {
+		if q.SessionID != "" && sh.SessionID != q.SessionID {
+			continue
+		}
+		if needle != "" && !strings.Contains(strings.ToLower(sh.FileName+"\n"+sh.RelPath), needle) {
+			continue
+		}
+		perProject[sh.Project]++
+		if q.Project != "" && sh.Project != q.Project {
+			continue
+		}
+
+		res := toAPIResult(sh, false)
+		probe := m.probeShare(sh)
+		res.Available = probe.Available
+		res.Size = probe.Size
+		res.ModTime = probe.ModTime
+
+		counts.Total++
+		if res.Available {
+			counts.Available++
+		} else {
+			counts.Missing++
+		}
+
+		switch q.Status {
+		case "available":
+			if !res.Available {
+				continue
+			}
+		case "missing":
+			if res.Available {
+				continue
+			}
+		}
+		out = append(out, *res)
 	}
-	return out, nil
+
+	total := len(out)
+	if q.Offset > 0 {
+		if q.Offset >= len(out) {
+			out = nil
+		} else {
+			out = out[q.Offset:]
+		}
+	}
+	if q.Limit > 0 && len(out) > q.Limit {
+		out = out[:q.Limit]
+	}
+
+	projects := make([]shareProjectCount, 0, len(perProject))
+	for name, n := range perProject {
+		projects = append(projects, shareProjectCount{Project: name, Count: n})
+	}
+	sort.Slice(projects, func(i, j int) bool { return projects[i].Project < projects[j].Project })
+
+	return shareListResult{Records: out, Total: total, Projects: projects, Counts: counts}
+}
+
+// probeShare resolves a record's file and probes it.
+//
+// Every failure mode reads as "not available" rather than as an error: one
+// broken record must not turn the whole listing into a 500, which would leave
+// the user unable to see anything at all — including the records they need to
+// clean up.
+func (m *ManagementServer) probeShare(sh *FileShare) shareFileProbe {
+	full, err := m.resolveProjectFile(sh.Project, sh.RelPath)
+	if err != nil {
+		return shareFileProbe{}
+	}
+	return probeShareFile(full)
 }
 
 // RevokeShare disables a link. Implements api.ShareService.
@@ -1186,23 +1375,36 @@ func (m *ManagementServer) RevokeShare(token string) (bool, error) {
 
 func toAPIResult(sh *FileShare, reused bool) *api.ShareResult {
 	return &api.ShareResult{
-		Token:     sh.Token,
-		URL:       "/api/v1/share/" + sh.Token,
-		Project:   sh.Project,
-		Path:      sh.RelPath,
-		FileName:  sh.FileName,
-		CreatedAt: sh.CreatedAt,
-		Reused:    reused,
+		Token:       sh.Token,
+		URL:         "/api/v1/share/" + sh.Token,
+		Project:     sh.Project,
+		Path:        sh.RelPath,
+		FileName:    sh.FileName,
+		CreatedAt:   sh.CreatedAt,
+		Reused:      reused,
+		SessionID:   sh.SessionID,
+		SessionName: sh.SessionName,
+		Origin:      sh.Origin,
+		PinnedAt:    sh.PinnedAt,
 	}
 }
 
 // shareErrStatus maps a CreateShare failure onto an HTTP status.
 func shareErrStatus(err error) int {
+	// Sentinel errors first: matching them by identity is what keeps the
+	// status stable if the wording ever changes.
+	switch {
+	case errors.Is(err, errPathEscapes):
+		return http.StatusForbidden
+	case errors.Is(err, errProjectUnknown):
+		return http.StatusNotFound
+	}
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, "not found"):
 		return http.StatusNotFound
-	case strings.Contains(msg, "escapes"):
+	case strings.Contains(msg, "escapes"),
+		strings.Contains(msg, "not readable"):
 		return http.StatusForbidden
 	case strings.Contains(msg, "required"),
 		strings.Contains(msg, "only files"):
@@ -1214,21 +1416,75 @@ func shareErrStatus(err error) int {
 	}
 }
 
-// listShares returns shares, optionally filtered to one project.
+// listShares returns the filtered, paginated listing plus the size of the
+// filtered set and the per-project totals the page shows in its dropdown.
+//
+// GET /api/v1/share?project=X&status=available|missing&q=text&session_id=Y
+//
+//	&offset=0&limit=50
+//
+// Omitting limit keeps the original "return everything" behaviour, which is
+// what a caller that only wants the whole list relies on.
 func (m *ManagementServer) listShares(w http.ResponseWriter, r *http.Request) {
-	shares := m.shareStore.ListByProject(r.URL.Query().Get("project"))
-	out := make([]map[string]any, 0, len(shares))
-	for _, sh := range shares {
-		out = append(out, map[string]any{
-			"token":      sh.Token,
-			"url":        "/api/v1/share/" + sh.Token,
-			"project":    sh.Project,
-			"path":       sh.RelPath,
-			"file_name":  sh.FileName,
-			"created_at": sh.CreatedAt,
-		})
+	res := m.listShareRecords(parseShareListQuery(r))
+	mgmtJSON(w, http.StatusOK, map[string]any{
+		"shares":   res.Records,
+		"total":    res.Total,
+		"projects": res.Projects,
+		"counts":   res.Counts,
+	})
+}
+
+// parseShareListQuery reads the listing parameters. Bad numbers fall back to
+// the neutral value instead of failing the request: a mistyped ?limit= must not
+// cost the user the whole page.
+func parseShareListQuery(r *http.Request) shareListQuery {
+	v := r.URL.Query()
+	offset, err := strconv.Atoi(v.Get("offset"))
+	if err != nil || offset < 0 {
+		offset = 0
 	}
-	mgmtJSON(w, http.StatusOK, map[string]any{"shares": out})
+	limit, err := strconv.Atoi(v.Get("limit"))
+	if err != nil || limit < 0 {
+		limit = 0
+	}
+	status := strings.TrimSpace(v.Get("status"))
+	if status != "available" && status != "missing" {
+		status = ""
+	}
+	return shareListQuery{
+		Project:   strings.TrimSpace(v.Get("project")),
+		Status:    status,
+		Query:     strings.TrimSpace(v.Get("q")),
+		SessionID: strings.TrimSpace(v.Get("session_id")),
+		Offset:    offset,
+		Limit:     limit,
+	}
+}
+
+// pinShare sets or clears a link's pin. PATCH /api/v1/share/<token>
+// body: {"pinned": true|false}
+func (m *ManagementServer) pinShare(w http.ResponseWriter, r *http.Request, token string) {
+	var body struct {
+		Pinned *bool `json:"pinned"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Pinned == nil {
+		mgmtError(w, http.StatusBadRequest, "pinned is required")
+		return
+	}
+	sh, ok, err := m.shareStore.SetPinned(token, *body.Pinned)
+	if err != nil {
+		mgmtError(w, http.StatusInternalServerError, "failed to persist pin")
+		return
+	}
+	if !ok {
+		mgmtError(w, http.StatusNotFound, "share not found")
+		return
+	}
+	mgmtJSON(w, http.StatusOK, map[string]any{
+		"token":     sh.Token,
+		"pinned_at": sh.PinnedAt,
+	})
 }
 
 // revokeShare permanently disables a link.

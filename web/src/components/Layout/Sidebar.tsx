@@ -7,6 +7,7 @@ import {
   History,
   Clock,
   FileBarChart,
+  Share2,
   Settings,
   ChevronLeft,
   ChevronRight,
@@ -26,6 +27,7 @@ const navItems = [
   { key: 'sessions', path: '/sessions', icon: History },
   { key: 'cron', path: '/cron', icon: Clock },
   { key: 'reports', path: '/reports', icon: FileBarChart },
+  { key: 'shares', path: '/shares', icon: Share2 },
   { key: 'system', path: '/system', icon: Settings },
 ];
 
