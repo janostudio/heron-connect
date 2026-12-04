@@ -57,3 +57,14 @@ export function resolveProjectFileHref(href: string | undefined, project: string
 }
 
 export { FILES_PREFIX };
+
+/**
+ * Strip the API base so the value can be handed to `api.file()`, which prefixes
+ * `/api/v1` itself. Passing a resolved href straight through would ask for
+ * `/api/v1/api/v1/files/...`, which 404s — the resolved form is for URLs and for
+ * onOpenFile (which matches on the full `/api/v1/files/` prefix), not for the
+ * client helper.
+ */
+export function toApiPath(href: string): string {
+  return href.startsWith('/api/v1/') ? href.slice('/api/v1'.length) : href;
+}
