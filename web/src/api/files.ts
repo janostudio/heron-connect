@@ -88,3 +88,63 @@ export async function readSharedPreviewChunk(
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return toChunk(res, new Uint8Array(await res.arrayBuffer()));
 }
+
+/** How long the media probe may take before the caller falls back. */
+const PROBE_TIMEOUT_MS = 5000;
+
+/**
+ * Whether a byte URL may be handed straight to a media element.
+ *
+ * `<video>` and `<audio>` cannot send an Authorization header, so a streamed
+ * file is authenticated by the session cookie alone. This asks once with no
+ * credential of our own: a positive answer means the element can stream the
+ * URL, a negative one means the caller has to fall back to fetching the whole
+ * file with the token in the header. The probe is bounded — a hung request must
+ * not leave the preview spinning forever.
+ */
+export async function canStream(path: string): Promise<boolean> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${API_BASE}${path}`, {
+      method: 'HEAD',
+      cache: 'no-store',
+      credentials: 'same-origin',
+      signal: ctrl.signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Joins an API path with query parameters, keeping any the caller already has. */
+function byteURL(path: string, params: Record<string, string | number>): string {
+  const sep = path.includes('?') ? '&' : '?';
+  const qs = Object.entries(params)
+    .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
+    .join('&');
+  return `${API_BASE}${path}${sep}${qs}`;
+}
+
+/**
+ * The URL a media element should play from. Same origin, so the session cookie
+ * rides along; `version` is what makes the preview's refresh button re-request
+ * bytes that changed on disk since the first play.
+ */
+export function mediaURL(path: string, version: number): string {
+  return byteURL(path, { v: version });
+}
+
+/**
+ * The URL that makes the browser save the file itself.
+ *
+ * Going through the element rather than a fetch keeps the bytes out of the tab:
+ * a download may be larger than the memory the page is allowed to use, which is
+ * exactly what a blob-based download cannot survive.
+ */
+export function downloadURL(path: string): string {
+  return byteURL(path, { download: '1' });
+}

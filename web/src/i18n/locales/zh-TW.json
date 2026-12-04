@@ -340,7 +340,19 @@
       "download": "下載",
       "previewAnyway": "仍要預覽",
       "loadMore": "載入更多",
-      "failed": "檔案載入失敗"
+      "failed": "檔案載入失敗",
+      "mediaFailed": "目前瀏覽器無法播放該影音",
+      "remoteUnsupported": "無法預覽該遠端檔案",
+      "openLink": "開啟連結",
+      "retry": "重試",
+      "larger": "放大字級",
+      "smaller": "縮小字級",
+      "wrap": "自動換行",
+      "find": "尋找",
+      "findPlaceholder": "在已載入內容中尋找",
+      "noMatch": "無符合",
+      "resumed": "已從上次閱讀位置繼續",
+      "restart": "從頭開始"
     },
     "prompts": {
       "add": "新增提示詞",

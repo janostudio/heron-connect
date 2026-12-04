@@ -6,6 +6,7 @@ import Markdown from 'react-markdown';
 import SelectList from './SelectList';
 import type { HistoryAttachment } from './chatMessage';
 import { parseListItemText } from './chatHelpers';
+import { isRemoteURL, remoteMediaKind } from '@/lib/filePreview';
 import { MermaidBlock } from '@/components/MermaidBlock';
 import { CopyButton } from '@/components/CopyButton';
 import { ZoomableImage } from '@/components/ZoomableImage';
@@ -166,7 +167,21 @@ export const MD_BASE_COMPONENTS = {
   a: 'a',
 } as any;
 
-// Builds a components map that routes /api/v1/files/ links through `onOpenFile`.
+/** Display name for a remote media URL: its last path segment, decoded. */
+function remoteMediaName(href: string): string {
+  const last = href.split(/[?#]/)[0].split('/').pop() || '';
+  try {
+    return decodeURIComponent(last) || 'media';
+  } catch {
+    return last || 'media';
+  }
+}
+
+// buildFileComponents routes file links through `onOpenFile`:
+//   /api/v1/files/...  → the preview panel for a project file;
+//   a remote media URL → the same panel, so a cloud clip plays in the same
+//                        player (and resumes) instead of navigating away.
+// Every other link keeps normal navigation.
 //
 // react-markdown resolves custom components by tag name only — arbitrary props
 // passed to <Markdown> are NOT forwarded to them (hast-util-to-jsx-runtime
@@ -185,11 +200,17 @@ function buildFileComponents(onOpenFile: (path: string, fileName: string) => voi
         {...props}
         href={href}
         onClick={(e: React.MouseEvent) => {
-          if (href && href.startsWith('/api/v1/files/')) {
+          if (!href) return;
+          if (href.startsWith('/api/v1/files/')) {
             e.preventDefault();
             const parts = href.split('/');
             const fileName = parts[parts.length - 1] || 'file';
             onOpenFile(href, decodeURIComponent(fileName));
+            return;
+          }
+          if (isRemoteURL(href) && remoteMediaKind(href)) {
+            e.preventDefault();
+            onOpenFile(href, remoteMediaName(href));
           }
         }}
       >

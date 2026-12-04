@@ -11,7 +11,21 @@ import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
 import TextPreview, { type PreviewChunk } from './TextPreview';
 
-const LABELS = { loading: 'Loading…', loadMore: 'Load more', download: 'Download', failed: 'Failed' };
+const LABELS = {
+  loading: 'Loading…',
+  loadMore: 'Load more',
+  download: 'Download',
+  failed: 'Failed',
+  retry: 'Retry',
+  larger: 'Larger text',
+  smaller: 'Smaller text',
+  wrap: 'Wrap lines',
+  find: 'Find',
+  findPlaceholder: 'Find in loaded text',
+  noMatch: 'No match',
+  resumed: 'Resumed',
+  restart: 'Start over',
+};
 
 let container: HTMLDivElement;
 let root: Root | null = null;

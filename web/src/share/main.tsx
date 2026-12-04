@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { Download, FileText, Loader2, AlertCircle } from 'lucide-react';
 import { RenderMarkdown } from '@/pages/Chat/markdownBlocks';
 import TextPreview from '@/components/TextPreview';
+import MediaPlayer from '@/components/MediaPlayer';
 import { ZoomableImage } from '@/components/ZoomableImage';
 import { readSharedPreviewChunk } from '@/api/files';
 import {
@@ -57,6 +58,16 @@ const LABELS = {
   loadMore: 'Load more',
   download: 'Download',
   failed: 'Failed to load file',
+  mediaFailed: 'This file cannot be played in this browser.',
+  retry: 'Retry',
+  larger: 'Larger text',
+  smaller: 'Smaller text',
+  wrap: 'Wrap lines',
+  find: 'Find',
+  findPlaceholder: 'Find in loaded text',
+  noMatch: 'No match',
+  resumed: 'Resumed where you left off',
+  restart: 'Start over',
 };
 
 function Centered({ children }: { children: React.ReactNode }) {
@@ -220,6 +231,7 @@ function ShareViewer({ meta }: { meta: ShareMeta }) {
           totalSize={size}
           readChunk={(offset, limit, signal) => readSharedPreviewChunk(rawPath(token), offset, limit, signal)}
           labels={LABELS}
+          scope={`text:share:${token}`}
           onDownload={() => { window.location.href = downloadURL(token); }}
           className="h-full"
         />
@@ -244,6 +256,22 @@ function ShareViewer({ meta }: { meta: ShareMeta }) {
         {text}
       </pre>
     );
+  } else if (effective?.mode === 'stream') {
+    // The share token is the credential and it rides in the path, so the media
+    // element can pull ranges directly: playback starts as soon as the first
+    // seconds arrive, and nothing has to be downloaded whole first.
+    body = (
+      <div className="max-w-4xl mx-auto p-6">
+        <MediaPlayer
+          kind={effective.kind === 'video' ? 'video' : 'audio'}
+          src={rawURL(token)}
+          scope={`share:${token}`}
+          labels={{ failed: LABELS.mediaFailed, download: LABELS.download }}
+          onDownload={() => { window.location.href = downloadURL(token); }}
+          className={effective.kind === 'video' ? 'max-w-full mx-auto rounded-lg' : 'w-full'}
+        />
+      </div>
+    );
   } else if (effective?.mode === 'object-url' && objectUrl) {
     body = (
       <div className="max-w-4xl mx-auto p-6">
@@ -261,10 +289,6 @@ function ShareViewer({ meta }: { meta: ShareMeta }) {
         )}
         {effective.kind === 'pdf' && (
           <iframe src={objectUrl} title={name} className="w-full h-[80vh] rounded-lg border border-gray-200 dark:border-gray-700" />
-        )}
-        {effective.kind === 'audio' && <audio controls src={objectUrl} className="w-full" />}
-        {effective.kind === 'video' && (
-          <video controls src={objectUrl} className="max-w-full mx-auto rounded-lg" />
         )}
       </div>
     );

@@ -44,21 +44,45 @@ export const PREVIEW_LIMITS = {
   imageInline: 64 * 1024 * 1024,
   /** Largest PDF handed to the browser's viewer. */
   pdfInline: 64 * 1024 * 1024,
-  /** Largest audio/video fed to a blob URL. */
-  mediaInline: 512 * 1024 * 1024,
-  /** First text slice. */
-  firstChunk: 512 * 1024,
+  /** Largest audio/video fetched whole into a blob. Only the fallback route is
+   *  bounded: a stream has no size limit, because the element never holds it. */
+  mediaBlobFallback: 512 * 1024 * 1024,
+  /** First text slice. The first screen needs a few KB, so this stays small:
+   *  the reader gets visible text after one short round trip, and the rest
+   *  arrives as it scrolls. */
+  firstChunk: 128 * 1024,
   /** Each subsequent text slice. */
   nextChunk: 1024 * 1024,
-  /** A single line longer than this is displayed cut, not laid out. One
-   *  unterminated multi-megabyte line would otherwise defeat virtualization. */
-  maxLineChars: 2000,
   /** Directory entries per page. Mirrors management.dirPageDefault. */
   dirPage: 500,
 } as const;
 
 export function extOf(fileName: string): string {
   return (fileName.split('.').pop() || '').toLowerCase();
+}
+
+/** Whether a path points at another origin instead of a project file. */
+export function isRemoteURL(path: string): boolean {
+  return /^https?:\/\//i.test((path || '').trim());
+}
+
+/** Containers a media element is likely to decode, by extension. */
+const VIDEO_EXTS: readonly string[] = ['mp4', 'm4v', 'mov', 'webm', 'ogv'];
+const AUDIO_EXTS: readonly string[] = ['mp3', 'm4a', 'aac', 'wav', 'flac', 'opus', 'ogg'];
+
+/**
+ * What a remote URL should be played as, judged by its extension.
+ *
+ * The extension is the only signal available here: reading the response headers
+ * of a cross-origin resource needs the host to opt into CORS, and a public
+ * object store usually does not. A URL without an extension reports null, and
+ * the caller offers to open the link instead of guessing at its type.
+ */
+export function remoteMediaKind(url: string): 'video' | 'audio' | null {
+  const ext = extOf((url || '').split(/[?#]/)[0]);
+  if (VIDEO_EXTS.includes(ext)) return 'video';
+  if (AUDIO_EXTS.includes(ext)) return 'audio';
+  return null;
 }
 
 /**
@@ -143,6 +167,8 @@ export type PreviewMode =
   | 'windowed'
   /** Full GET into a blob URL. */
   | 'object-url'
+  /** Hand the byte URL to a media element, which pulls ranges as it plays. */
+  | 'stream'
   /** Refuse to fetch: the size is beyond what the browser can show. */
   | 'download-only';
 
@@ -172,12 +198,13 @@ export function decidePreview(fileName: string, contentType: string, size: numbe
   if (ct === 'application/pdf') {
     return bytes > PREVIEW_LIMITS.pdfInline ? tooLarge('pdf') : { kind: 'pdf', mode: 'object-url' };
   }
-  if (ct.startsWith('audio/')) {
-    return bytes > PREVIEW_LIMITS.mediaInline ? tooLarge('audio') : { kind: 'audio', mode: 'object-url' };
-  }
-  if (ct.startsWith('video/')) {
-    return bytes > PREVIEW_LIMITS.mediaInline ? tooLarge('video') : { kind: 'video', mode: 'object-url' };
-  }
+  // Audio and video stream instead of downloading. The element is handed the
+  // byte URL and pulls ranges as it needs them, so playback starts after the
+  // first few kilobytes and a seek costs one ranged response rather than the
+  // whole file. Size is not a refusal reason here: a multi-gigabyte clip plays
+  // like a small one, and the bytes never have to fit in a blob.
+  if (ct.startsWith('audio/')) return { kind: 'audio', mode: 'stream' };
+  if (ct.startsWith('video/')) return { kind: 'video', mode: 'stream' };
 
   if (isHtmlFile(fileName, ct)) {
     if (bytes > PREVIEW_LIMITS.htmlInline) return tooLarge('html');
@@ -202,6 +229,19 @@ export function decidePreview(fileName: string, contentType: string, size: numbe
 
   if (fileIsPreviewable(fileName, ct)) return { kind: 'text', mode: 'windowed' };
   return { kind: 'none', mode: 'download-only', reason: 'unsupported' };
+}
+
+/**
+ * The plan to use when a media stream cannot authenticate.
+ *
+ * Without the session cookie the bytes have to be fetched whole into a blob,
+ * which only works while the file still fits in memory. Past that budget the
+ * honest answer is a download rather than a tab that has to buffer gigabytes.
+ */
+export function blobFallback(plan: PreviewPlan, size: number): PreviewPlan {
+  if (plan.mode !== 'stream') return plan;
+  if (size > PREVIEW_LIMITS.mediaBlobFallback) return tooLarge(plan.kind);
+  return { kind: plan.kind, mode: 'object-url' };
 }
 
 /**

@@ -341,7 +341,19 @@
       "download": "Descargar",
       "previewAnyway": "Previsualizar igualmente",
       "loadMore": "Cargar más",
-      "failed": "No se pudo cargar el archivo"
+      "failed": "No se pudo cargar el archivo",
+      "mediaFailed": "Este audio o vídeo no se puede reproducir en este navegador",
+      "remoteUnsupported": "Este archivo remoto no se puede previsualizar aquí",
+      "openLink": "Abrir enlace",
+      "retry": "Reintentar",
+      "larger": "Texto más grande",
+      "smaller": "Texto más pequeño",
+      "wrap": "Ajustar líneas",
+      "find": "Buscar",
+      "findPlaceholder": "Buscar en el texto cargado",
+      "noMatch": "Sin coincidencias",
+      "resumed": "Continuando donde lo dejaste",
+      "restart": "Empezar de nuevo"
     },
     "prompts": {
       "add": "Añadir prompt",

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  PREVIEW_LIMITS, decidePreview, forcePreview, formatBytes,
+  PREVIEW_LIMITS, decidePreview, forcePreview, formatBytes, blobFallback,
   fileIsPreviewable, isMarkdown, isHtmlFile, isTextualFile, attachmentAccept, TEXT_EXTS,
+  isRemoteURL, remoteMediaKind,
+  type PreviewPlan,
 } from './filePreview';
 
 // The decision table is the contract both front ends follow. These tests pin
@@ -61,12 +63,15 @@ describe('decidePreview — binary', () => {
 
     expect(decidePreview('doc.pdf', 'application/pdf', 1024)).toEqual({ kind: 'pdf', mode: 'object-url' });
     expect(decidePreview('doc.pdf', 'application/pdf', PREVIEW_LIMITS.pdfInline + 1).mode).toBe('download-only');
+  });
 
-    expect(decidePreview('clip.mp4', 'video/mp4', PREVIEW_LIMITS.mediaInline))
-      .toEqual({ kind: 'video', mode: 'object-url' });
-    expect(decidePreview('clip.mp4', 'video/mp4', PREVIEW_LIMITS.mediaInline + 1).mode).toBe('download-only');
-
-    expect(decidePreview('voice.mp3', 'audio/mpeg', 1024)).toEqual({ kind: 'audio', mode: 'object-url' });
+  // Media is streamed, so its size is never a refusal reason: the element pulls
+  // the ranges it needs and the file never has to fit in a blob.
+  it('streams audio and video whatever their size', () => {
+    expect(decidePreview('clip.mp4', 'video/mp4', 1024)).toEqual({ kind: 'video', mode: 'stream' });
+    expect(decidePreview('clip.mp4', 'video/mp4', 8 * 1024 * 1024 * 1024))
+      .toEqual({ kind: 'video', mode: 'stream' });
+    expect(decidePreview('voice.mp3', 'audio/mpeg', 1024)).toEqual({ kind: 'audio', mode: 'stream' });
   });
 
   it('refuses unknown types without offering a force path', () => {
@@ -78,6 +83,28 @@ describe('decidePreview — binary', () => {
   it('leaves already-renderable plans untouched when forced', () => {
     const plan = decidePreview('a.txt', 'text/plain', 10);
     expect(forcePreview(plan)).toBe(plan);
+  });
+});
+
+// The blob route is the fallback for a session a media element cannot
+// authenticate with, so it stays bounded even though streaming is not.
+describe('blobFallback', () => {
+  const streamed: PreviewPlan = { kind: 'video', mode: 'stream' };
+
+  it('fetches the file whole while it fits in memory', () => {
+    expect(blobFallback(streamed, 1024)).toEqual({ kind: 'video', mode: 'object-url' });
+    expect(blobFallback(streamed, PREVIEW_LIMITS.mediaBlobFallback))
+      .toEqual({ kind: 'video', mode: 'object-url' });
+  });
+
+  it('offers only a download past the blob budget', () => {
+    expect(blobFallback(streamed, PREVIEW_LIMITS.mediaBlobFallback + 1))
+      .toEqual({ kind: 'video', mode: 'download-only', reason: 'too-large' });
+  });
+
+  it('leaves plans that are not streams alone', () => {
+    const text = decidePreview('a.txt', 'text/plain', 10);
+    expect(blobFallback(text, 10)).toBe(text);
   });
 });
 
@@ -102,6 +129,35 @@ describe('file type helpers', () => {
       expect(accept).toContain(`.${ext},`);
     }
     expect(accept).toContain('.tar.gz');
+  });
+});
+
+// A remote link has no byte endpoint on this server, so the only signal is the
+// URL itself: the scheme decides whether it is remote at all, and the extension
+// decides what the element should try to play.
+describe('remote links', () => {
+  it('recognises an absolute http(s) path and nothing else', () => {
+    expect(isRemoteURL('https://cdn.example.com/clip.mp4')).toBe(true);
+    expect(isRemoteURL('  HTTP://cdn.example.com/clip.mp4  ')).toBe(true);
+    expect(isRemoteURL('/files/demo/clip.mp4')).toBe(false);
+    expect(isRemoteURL('files/demo/clip.mp4')).toBe(false);
+    expect(isRemoteURL('javascript:alert(1)')).toBe(false);
+    expect(isRemoteURL('')).toBe(false);
+  });
+
+  it('reads the media kind from the extension, ignoring query and fragment', () => {
+    expect(remoteMediaKind('https://cdn.example.com/clip.mp4')).toBe('video');
+    expect(remoteMediaKind('https://cdn.example.com/CLIP.MP4')).toBe('video');
+    expect(remoteMediaKind('https://cdn.example.com/clip.mp4?sig=abc&t=1')).toBe('video');
+    expect(remoteMediaKind('https://cdn.example.com/voice.m4a#t=10')).toBe('audio');
+    expect(remoteMediaKind('https://cdn.example.com/song.mp3')).toBe('audio');
+  });
+
+  it('reports nothing when the type cannot be told from the URL', () => {
+    expect(remoteMediaKind('https://cdn.example.com/v/12345')).toBeNull();
+    expect(remoteMediaKind('https://cdn.example.com/download.php?file=clip.mp4')).toBeNull();
+    expect(remoteMediaKind('https://cdn.example.com/clip.mkv')).toBeNull();
+    expect(remoteMediaKind('')).toBeNull();
   });
 });
 

@@ -340,7 +340,19 @@
       "download": "ダウンロード",
       "previewAnyway": "プレビューする",
       "loadMore": "さらに読み込む",
-      "failed": "ファイルの読み込みに失敗しました"
+      "failed": "ファイルの読み込みに失敗しました",
+      "mediaFailed": "この音声・動画はこのブラウザでは再生できません",
+      "remoteUnsupported": "このリモートファイルはプレビューできません",
+      "openLink": "リンクを開く",
+      "retry": "再試行",
+      "larger": "文字を大きく",
+      "smaller": "文字を小さく",
+      "wrap": "折り返す",
+      "find": "検索",
+      "findPlaceholder": "読み込み済みの範囲を検索",
+      "noMatch": "一致なし",
+      "resumed": "前回の位置から再開しました",
+      "restart": "最初から表示"
     },
     "prompts": {
       "add": "プロンプトを追加",

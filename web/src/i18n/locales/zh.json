@@ -340,7 +340,19 @@
       "download": "下载",
       "previewAnyway": "仍要预览",
       "loadMore": "加载更多",
-      "failed": "文件加载失败"
+      "failed": "文件加载失败",
+      "mediaFailed": "当前浏览器无法播放该音视频",
+      "remoteUnsupported": "无法预览该远程文件",
+      "openLink": "打开链接",
+      "retry": "重试",
+      "larger": "增大字号",
+      "smaller": "减小字号",
+      "wrap": "自动换行",
+      "find": "查找",
+      "findPlaceholder": "在已加载内容中查找",
+      "noMatch": "无匹配",
+      "resumed": "已从上次阅读位置继续",
+      "restart": "从头开始"
     },
     "prompts": {
       "add": "添加提示词",
