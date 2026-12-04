@@ -7,7 +7,7 @@ import SelectList from './SelectList';
 import type { HistoryAttachment } from './chatMessage';
 import { parseListItemText } from './chatHelpers';
 import { isRemoteURL, remoteMediaKind } from '@/lib/filePreview';
-import { resolveProjectFileHref } from '@/lib/projectFileLink';
+import { resolveProjectFileHref, toApiPath } from '@/lib/projectFileLink';
 import { MermaidBlock } from '@/components/MermaidBlock';
 import { CopyButton } from '@/components/CopyButton';
 import { ZoomableImage } from '@/components/ZoomableImage';
@@ -143,7 +143,7 @@ function MarkdownImageInner({ src, alt, title, project }: { src?: string; alt?: 
     let created = '';
     setBlobUrl('');
     setFailed(false);
-    api.file(rel)
+    api.file(toApiPath(rel))
       .then((res) => {
         if (!alive) return;
         if (!res.ok) {
