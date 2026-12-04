@@ -341,7 +341,19 @@
       "download": "Download",
       "previewAnyway": "Preview anyway",
       "loadMore": "Load more",
-      "failed": "Failed to load file"
+      "failed": "Failed to load file",
+      "mediaFailed": "This video or audio cannot be played in this browser",
+      "remoteUnsupported": "This remote file cannot be previewed here",
+      "openLink": "Open link",
+      "retry": "Retry",
+      "larger": "Larger text",
+      "smaller": "Smaller text",
+      "wrap": "Wrap lines",
+      "find": "Find",
+      "findPlaceholder": "Find in loaded text",
+      "noMatch": "No match",
+      "resumed": "Resumed where you left off",
+      "restart": "Start over"
     },
     "prompts": {
       "add": "Add prompt",

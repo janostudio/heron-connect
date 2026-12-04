@@ -5,7 +5,7 @@ import {
   ArrowLeft, Bot, Circle, WifiOff,
   FileText, Loader2, Download, FileDown,
   ChevronDown, Clock, X, Folder, FolderOpen, ChevronLeft, ChevronRight, ArrowUp, ArrowDown,
-  Pin, PinOff, Pencil, RefreshCw, Share2, Check, Link2, Trash2, MoreHorizontal,
+  Pin, PinOff, Pencil, RefreshCw, Share2, Check, Link2, Trash2, MoreHorizontal, ExternalLink,
 } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { listSessions, getSession, createSession, sessionTitle, updateSession, sortSessions, pickLatestActivity, splitByOrigin, type Session, type SessionDetail, type SessionSortMode } from '@/api/sessions';
@@ -38,10 +38,12 @@ import { nowStamp } from './messageTime';
 import type { ChatMsg, PickItem } from './chatMessage';
 import { SequenceGuard } from '@/lib/sequenceGuard';
 import TextPreview from '@/components/TextPreview';
+import MediaPlayer from '@/components/MediaPlayer';
 import { ZoomableImage } from '@/components/ZoomableImage';
-import { headFile, readPreviewChunk } from '@/api/files';
+import { headFile, readPreviewChunk, canStream, mediaURL, downloadURL } from '@/api/files';
 import {
-  decidePreview, forcePreview, formatBytes, PREVIEW_LIMITS,
+  decidePreview, forcePreview, formatBytes, blobFallback, isRemoteURL, remoteMediaKind,
+  PREVIEW_LIMITS,
   type PreviewPlan,
 } from '@/lib/filePreview';
 import {
@@ -220,30 +222,37 @@ function FilePreview({ filePath, fileName, onClose, previewWidth, isDesktop, onR
   );
 }
 
-// downloadFile fetches a file over the authenticated API and triggers a browser
-// download of it.
+// downloadFile saves a file. The browser streams it itself whenever the session
+// cookie is accepted, which is the only route that works for a file larger than
+// the tab may hold; only a header-only session falls back to fetching it whole.
+// A remote link is opened as-is: it has no byte endpoint on this server.
 async function downloadFile(filePath: string, fileName: string) {
+  if (isRemoteURL(filePath)) {
+    window.open(filePath, '_blank', 'noopener');
+    return;
+  }
+
+  const click = (href: string, revoke = false) => {
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    if (revoke) setTimeout(() => URL.revokeObjectURL(href), 1000);
+  };
+
+  if (await canStream(filePath)) {
+    click(downloadURL(filePath));
+    return;
+  }
+
   const res = await api.file(filePath);
   if (!res.ok) return;
-  const url = URL.createObjectURL(res.blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  click(URL.createObjectURL(res.blob), true);
 }
 
-// FileContentView fetches a file's bytes and renders them inline when the type
-// is previewable (text/code/image/pdf/audio/video); otherwise it shows a
-// "can't be previewed" message. The Download button is rendered by the caller.
-//
-// Files on disk are not pushed to the UI, so the toolbar carries a manual
-// refresh button that re-fetches the latest bytes. HTML files additionally
-// toggle between the rendered effect (sandboxed iframe, default) and the raw
-// source text.
-function FileContentView({ filePath, fileName, onRefreshDirectory, onNavigate, nav }: {
+interface FileContentViewProps {
   filePath: string;
   fileName: string;
   /**
@@ -262,7 +271,72 @@ function FileContentView({ filePath, fileName, onRefreshDirectory, onNavigate, n
    * the arrows stay as the pointer-driven route.
    */
   nav?: { canPrev: boolean; canNext: boolean };
-}) {
+}
+
+// FileContentView dispatches on where the bytes live. A project file has a byte
+// endpoint on this server and can be probed, sliced and streamed; a link to
+// another origin has none of that and is handed to the browser as-is.
+//
+// The split is a component boundary rather than a branch inside one component,
+// because a conditional `return` before the hooks of a single component would
+// make the hook order depend on the path.
+function FileContentView(props: FileContentViewProps) {
+  return isRemoteURL(props.filePath)
+    ? <RemoteFilePreview {...props} />
+    : <ProjectFilePreview {...props} />;
+}
+
+// RemoteFilePreview shows a file that lives on another origin.
+//
+// Only the extension can be judged: reading a cross-origin response's headers
+// requires the host to send CORS, which public hosts usually do not. So a media
+// extension is played by the element straight from the URL (a media element
+// needs no CORS to play), and anything else is offered as a link.
+function RemoteFilePreview({ filePath, fileName }: FileContentViewProps) {
+  const { t } = useTranslation();
+  const kind = remoteMediaKind(filePath);
+  const openLink = () => { window.open(filePath, '_blank', 'noopener'); };
+
+  if (kind) {
+    return (
+      <MediaPlayer
+        kind={kind}
+        src={filePath}
+        scope={`remote:${filePath}`}
+        labels={{
+          failed: t('chat.preview.mediaFailed', 'This video or audio cannot be played in this browser.'),
+          // The action for a remote file is opening it, not downloading it
+          // through this server — there are no bytes here to save.
+          download: t('chat.preview.openLink', 'Open link'),
+        }}
+        onDownload={openLink}
+        className={kind === 'video'
+          ? 'max-h-[70vh] max-w-full mx-auto rounded-lg'
+          : 'w-full'}
+      />
+    );
+  }
+
+  return (
+    <div className="space-y-3 py-8 text-center text-sm text-gray-500 dark:text-gray-400">
+      <p>{t('chat.preview.remoteUnsupported', 'This remote file cannot be previewed here.')}</p>
+      <Button onClick={openLink} className="inline-flex items-center gap-2">
+        <ExternalLink size={15} /> {t('chat.preview.openLink', 'Open link')}
+      </Button>
+      <p className="text-xs opacity-70 break-all">{fileName}</p>
+    </div>
+  );
+}
+
+// ProjectFilePreview fetches a file's bytes and renders them inline when the type
+// is previewable (text/code/image/pdf/audio/video); otherwise it shows a
+// "can't be previewed" message. The Download button is rendered by the caller.
+//
+// Files on disk are not pushed to the UI, so the toolbar carries a manual
+// refresh button that re-fetches the latest bytes. HTML files additionally
+// toggle between the rendered effect (sandboxed iframe, default) and the raw
+// source text.
+function ProjectFilePreview({ filePath, fileName, onRefreshDirectory, onNavigate, nav }: FileContentViewProps) {
   const { t } = useTranslation();
   const [phase, setPhase] = useState<'head' | 'ready' | 'error'>('head');
   const [error, setError] = useState('');
@@ -273,6 +347,8 @@ function FileContentView({ filePath, fileName, onRefreshDirectory, onNavigate, n
   const [forced, setForced] = useState(false);
   const [text, setText] = useState('');
   const [objectUrl, setObjectUrl] = useState('');
+  /** null = still probing whether the byte URL answers without a header. */
+  const [streamable, setStreamable] = useState<boolean | null>(null);
   // Bump refreshTick to re-fetch the file from the server.
   const [refreshTick, setRefreshTick] = useState(0);
   // HTML files: 'rendered' shows the page effect, 'source' shows the text.
@@ -296,6 +372,7 @@ function FileContentView({ filePath, fileName, onRefreshDirectory, onNavigate, n
     setPlan(null);
     setText('');
     setObjectUrl('');
+    setStreamable(null);
     setForced(false);
 
     headFile(filePath)
@@ -315,10 +392,29 @@ function FileContentView({ filePath, fileName, onRefreshDirectory, onNavigate, n
     return () => { alive = false; };
   }, [filePath, fileName, refreshTick]);
 
-  const effective = useMemo(
+  const base = useMemo(
     () => (plan && forced ? forcePreview(plan) : plan),
     [plan, forced],
   );
+
+  // A stream needs the session cookie, because a media element cannot carry the
+  // Bearer token. When the probe says the cookie is not accepted, the same file
+  // is fetched whole into a blob instead — slower to start and bounded by
+  // memory, but it is the only route that can authenticate with a header.
+  const effective = useMemo<PreviewPlan | null>(
+    () => (base && streamable === false ? blobFallback(base, fileSize) : base),
+    [base, streamable, fileSize],
+  );
+
+  useEffect(() => {
+    if (base?.mode !== 'stream') return;
+    let alive = true;
+    setStreamable(null);
+    canStream(filePath).then((ok) => {
+      if (alive) setStreamable(ok);
+    });
+    return () => { alive = false; };
+  }, [base, filePath, refreshTick]);
 
   // Whole-document and binary paths download once; the windowed path pulls its
   // own slices, so it is deliberately excluded here.
@@ -343,8 +439,9 @@ function FileContentView({ filePath, fileName, onRefreshDirectory, onNavigate, n
           if (!alive) return;
           setText(body);
         } else {
-          // A blob URL instead of a data: URL — base64 adds a second copy of
-          // the bytes as a string and is what made large media unopenable.
+          // A blob URL instead of a data: URL — base64 would add a second copy
+          // of the bytes as a string. Media normally streams; it only reaches
+          // this branch through blobFallback.
           createdUrl = URL.createObjectURL(res.blob);
           setObjectUrl(createdUrl);
         }
@@ -365,6 +462,10 @@ function FileContentView({ filePath, fileName, onRefreshDirectory, onNavigate, n
   const isHtml = !!effective && effective.kind === 'html';
   const canForce = !!plan && forcePreview(plan).mode !== 'download-only';
   const showHtmlRendered = isHtml && htmlView === 'rendered';
+  const mediaLabels = useMemo(() => ({
+    failed: t('chat.preview.mediaFailed', 'This video or audio cannot be played in this browser.'),
+    download: t('chat.preview.download', 'Download'),
+  }), [t]);
 
   return (
     <div className="flex flex-col gap-3">
@@ -465,7 +566,17 @@ function FileContentView({ filePath, fileName, onRefreshDirectory, onNavigate, n
                   loadMore: t('chat.preview.loadMore', 'Load more'),
                   download: t('chat.preview.download', 'Download'),
                   failed: t('chat.preview.failed', 'Failed to load file'),
+                  retry: t('chat.preview.retry', 'Retry'),
+                  larger: t('chat.preview.larger', 'Larger text'),
+                  smaller: t('chat.preview.smaller', 'Smaller text'),
+                  wrap: t('chat.preview.wrap', 'Wrap lines'),
+                  find: t('chat.preview.find', 'Find'),
+                  findPlaceholder: t('chat.preview.findPlaceholder', 'Find in loaded text'),
+                  noMatch: t('chat.preview.noMatch', 'No match'),
+                  resumed: t('chat.preview.resumed', 'Resumed where you left off'),
+                  restart: t('chat.preview.restart', 'Start over'),
                 }}
+                scope={`text:${filePath}`}
                 onDownload={() => void downloadFile(filePath, fileName)}
               />
             </div>
@@ -494,6 +605,31 @@ function FileContentView({ filePath, fileName, onRefreshDirectory, onNavigate, n
               : <pre className="max-h-[70vh] overflow-auto rounded-lg bg-[#fafafa] dark:bg-[#0d1117] border border-gray-200 dark:border-gray-700/60 p-4 text-[13px] leading-[1.6] font-mono whitespace-pre-wrap break-words text-gray-800 dark:text-gray-100">
                   {text}
                 </pre>
+          )}
+
+          {previewable && effective.mode === 'stream' && streamable === true && (
+            // The element fetches its own ranges, so playback starts after the
+            // first buffered seconds and a seek costs one slice instead of
+            // waiting for the whole file. key={refreshTick} remounts it on
+            // refresh, because a changed src on the same element keeps the old
+            // buffered ranges — the position survives that remount.
+            <MediaPlayer
+              key={refreshTick}
+              kind={effective.kind === 'video' ? 'video' : 'audio'}
+              src={mediaURL(filePath, refreshTick)}
+              scope={`file:${filePath}`}
+              labels={mediaLabels}
+              onDownload={() => void downloadFile(filePath, fileName)}
+              className={effective.kind === 'video'
+                ? 'max-h-[70vh] max-w-full mx-auto rounded-lg'
+                : 'w-full'}
+            />
+          )}
+
+          {previewable && effective.mode === 'stream' && streamable !== true && (
+            <div className="flex items-center justify-center py-10 text-gray-500 dark:text-gray-400">
+              <Loader2 size={18} className="animate-spin" />
+            </div>
           )}
 
           {effective.mode === 'object-url' && objectUrl && (() => {
@@ -555,8 +691,23 @@ function FileContentView({ filePath, fileName, onRefreshDirectory, onNavigate, n
               );
             }
             if (effective.kind === 'pdf') return <iframe src={objectUrl} title={fileName} className="w-full h-[70vh] rounded-lg border border-gray-200 dark:border-gray-700" />;
-            if (effective.kind === 'audio') return <audio controls src={objectUrl} className="w-full" />;
-            if (effective.kind === 'video') return <video controls src={objectUrl} className="max-h-[70vh] max-w-full mx-auto rounded-lg" />;
+            // Media lands here only when the stream probe failed — the whole
+            // file had to be authenticated with the Bearer header. Same player,
+            // so position memory still works, but the bytes are already local.
+            if (effective.kind === 'audio' || effective.kind === 'video') {
+              return (
+                <MediaPlayer
+                  kind={effective.kind}
+                  src={objectUrl}
+                  scope={`file:${filePath}`}
+                  labels={mediaLabels}
+                  onDownload={() => void downloadFile(filePath, fileName)}
+                  className={effective.kind === 'video'
+                    ? 'max-h-[70vh] max-w-full mx-auto rounded-lg'
+                    : 'w-full'}
+                />
+              );
+            }
             return null;
           })()}
         </>

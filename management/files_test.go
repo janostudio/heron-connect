@@ -517,3 +517,59 @@ func TestMgmt_SharePreviewServesBytesNotTheViewerPage(t *testing.T) {
 		t.Fatalf("expected the viewer page, got %q", string(pageBody))
 	}
 }
+
+// A clip has to arrive typed as media and range-answerable: the Web preview
+// hands the URL to a <video>, which will not load an octet-stream, and cannot
+// start before the file has fully arrived unless the server answers ranges.
+func TestMediaFileServesTypeAndRanges(t *testing.T) {
+	dir := t.TempDir()
+	payload := bytes.Repeat([]byte("mp4"), 4096)
+	if err := os.WriteFile(filepath.Join(dir, "clip.mp4"), payload, 0o644); err != nil {
+		t.Fatalf("write clip: %v", err)
+	}
+	ts := newFileMgmtServer(t, "tok", map[string]string{"demo": dir})
+
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/files/demo/clip.mp4", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer tok")
+	req.Header.Set("Range", "bytes=0-99")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET clip: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("status = %d, want 206 for a ranged media request", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "video/mp4" {
+		t.Errorf("content-type = %q, want video/mp4", ct)
+	}
+	if cd := resp.Header.Get("Content-Disposition"); !strings.HasPrefix(cd, "inline") {
+		t.Errorf("content-disposition = %q, want inline so the element plays it", cd)
+	}
+	if cr := resp.Header.Get("Content-Range"); !strings.HasPrefix(cr, "bytes 0-99/") {
+		t.Errorf("content-range = %q, want bytes 0-99/...", cr)
+	}
+}
+
+// The fallback table is what keeps a clip playable on a host whose runtime MIME
+// database is empty, which is a normal situation for a static binary.
+func TestFileContentTypeMediaFallback(t *testing.T) {
+	for name, want := range map[string]string{
+		"clip.mp4":  "video/mp4",
+		"clip.webm": "video/webm",
+		"clip.mov":  "video/quicktime",
+		"voice.mp3": "audio/mpeg",
+		"voice.m4a": "audio/mp4",
+	} {
+		if got := fileContentType(name); got != want {
+			t.Errorf("fileContentType(%q) = %q, want %q", name, got, want)
+		}
+	}
+	if got := fileContentType("archive.bin"); got != "application/octet-stream" {
+		t.Errorf("fileContentType(archive.bin) = %q, want application/octet-stream", got)
+	}
+}

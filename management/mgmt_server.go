@@ -1586,10 +1586,14 @@ func (m *ManagementServer) handleDirListing(w http.ResponseWriter, r *http.Reque
 
 // fileContentType resolves a content type for a file name. It consults the
 // stdlib mime registry first, then falls back to a small map for common types
-// (e.g. markdown) that the OS registry often omits.
+// (e.g. markdown) that the OS registry often omits, and then to the media
+// containers browsers decode unaided.
 func fileContentType(name string) string {
 	ext := strings.ToLower(filepath.Ext(name))
 	if ct := mime.TypeByExtension(ext); ct != "" {
+		return ct
+	}
+	if ct, ok := mediaContentTypes[ext]; ok {
 		return ct
 	}
 	switch ext {
@@ -1614,6 +1618,27 @@ func fileContentType(name string) string {
 	default:
 		return "application/octet-stream"
 	}
+}
+
+// mediaContentTypes types the containers browsers decode on their own, for
+// hosts where the runtime MIME lookup has nothing to say. Go's built-in table is
+// deliberately small, so without /etc/mime.types a clip is typed
+// application/octet-stream: a media element refuses to load it and the preview
+// can only offer a download. The values match what a complete mime.types
+// reports, so the answer does not depend on the host.
+var mediaContentTypes = map[string]string{
+	".mp4":  "video/mp4",
+	".m4v":  "video/x-m4v",
+	".mov":  "video/quicktime",
+	".webm": "video/webm",
+	".ogv":  "video/ogg",
+	".mp3":  "audio/mpeg",
+	".m4a":  "audio/mp4",
+	".aac":  "audio/aac",
+	".wav":  "audio/wav",
+	".flac": "audio/flac",
+	".opus": "audio/opus",
+	".ogg":  "audio/ogg",
 }
 
 // Preview slicing limits.
