@@ -1,5 +1,42 @@
 # Changelog
 
+## v1.10.0 (2026-12-04)
+
+### Added
+
+- **Media plays while it downloads.** A video or audio file is handed to the
+  browser as a URL and fetched as ranges, so playback starts after the first
+  seconds and a seek costs one slice instead of the whole file. The previous
+  path downloaded everything into a blob first, which capped playback at 512 MB
+  and made a large clip unplayable until the transfer finished. Downloads now
+  stream through the browser as well when the session cookie authenticates,
+  instead of being buffered in the tab.
+- **Remote media links play in the preview.** A public `http(s)` clip in a
+  reply opens in the same player instead of navigating away. The type is judged
+  from the extension, because reading a cross-origin response's headers needs
+  CORS the host usually does not send.
+- **Playback and reading positions are remembered.** Closing the preview,
+  switching files, using the refresh button or reopening a share link resumes
+  where it stopped. Text keeps its absolute line numbers across a resume and
+  offers a way back to the first line.
+- **Text reading options.** Font size (14px default, previously a fixed 12px),
+  a wrap toggle that keeps the virtualized row height, click-to-expand for
+  pathologically long lines, and find within the loaded portion. Scrolling now
+  re-renders once per frame rather than once per scroll event.
+
+### Fixed
+
+- **Legacy-encoded text files no longer render as replacement characters.** The
+  slice endpoint always labels its bytes UTF-8; the viewer now picks a decoder
+  from a BOM, probes strict UTF-8 up to the last complete character, and falls
+  back to GB18030 (with UTF-16LE/BE support by BOM).
+- **Clips are served as media, not as binaries.** Content types came from the OS
+  MIME database, which a static binary usually cannot see, so a clip arrived as
+  `application/octet-stream` and a media element refused to load it. A fallback
+  table now covers the containers browsers decode unaided.
+- **The first text slice is 128 KiB instead of 512 KiB**, so the first screen
+  appears after one short round trip.
+
 ## v1.9.7 (2026-11-26)
 
 ### Fixed
