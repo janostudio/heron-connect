@@ -1,4 +1,4 @@
-import React, { useState, useMemo, memo, useContext } from 'react';
+import React, { useEffect, useState, useMemo, memo, useContext } from 'react';
 import { Copy, Check, X, FileText } from 'lucide-react';
 import api from '@/api/client';
 import { cn, copyText } from '@/lib/utils';
@@ -7,6 +7,7 @@ import SelectList from './SelectList';
 import type { HistoryAttachment } from './chatMessage';
 import { parseListItemText } from './chatHelpers';
 import { isRemoteURL, remoteMediaKind } from '@/lib/filePreview';
+import { resolveProjectFileHref } from '@/lib/projectFileLink';
 import { MermaidBlock } from '@/components/MermaidBlock';
 import { CopyButton } from '@/components/CopyButton';
 import { ZoomableImage } from '@/components/ZoomableImage';
@@ -124,11 +125,54 @@ const MARKDOWN_CLASS = cn(
 // MarkdownImage routes `![alt](url)` through the same zoom overlay as every
 // other image surface. react-markdown hands over the parsed props, so the
 // caption prefers `title` (usually a filename added by the writer) over alt.
-function MarkdownImageInner({ src, alt, title }: { src?: string; alt?: string; title?: string }) {
+//
+// A relative path is read as a file in the current project and resolved against
+// the origin serving the page, so the same message keeps working when the
+// deployment moves to another host, port or path prefix. Those are fetched with
+// the Bearer token instead of being handed to `<img src>`: an image element
+// sends no Authorization header, so the request would 401 whenever the session
+// cookie is not in play (a token-only session, or a cross-origin admin URL).
+function MarkdownImageInner({ src, alt, title, project }: { src?: string; alt?: string; title?: string; project?: string }) {
+  const rel = src ? resolveProjectFileHref(src, project) : null;
+  const [blobUrl, setBlobUrl] = useState('');
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!rel) return;
+    let alive = true;
+    let created = '';
+    setBlobUrl('');
+    setFailed(false);
+    api.file(rel)
+      .then((res) => {
+        if (!alive) return;
+        if (!res.ok) {
+          setFailed(true);
+          return;
+        }
+        created = URL.createObjectURL(res.blob);
+        setBlobUrl(created);
+      })
+      .catch(() => { if (alive) setFailed(true); });
+    return () => {
+      alive = false;
+      if (created) URL.revokeObjectURL(created);
+    };
+  }, [rel]);
+
   if (!src) return null;
+  // A missing file is reported as its alt text rather than a broken-image icon:
+  // the path is still readable, and the file may simply not exist yet.
+  if (rel && failed) {
+    return <span className="text-xs text-gray-500 dark:text-gray-400">{alt || src}</span>;
+  }
+  const shown = rel ? blobUrl : src;
+  if (!shown) {
+    return <span className="text-xs text-gray-400 animate-pulse">…</span>;
+  }
   return (
     <ZoomableImage
-      src={src}
+      src={shown}
       alt={alt || ''}
       caption={title || alt || ''}
       wrapperClassName="my-2"
@@ -139,18 +183,11 @@ function MarkdownImageInner({ src, alt, title }: { src?: string; alt?: string; t
 const MarkdownImage = memo(MarkdownImageInner);
 
 // Component map for callers WITHOUT a file-open handler (e.g. a markdown file
-// preview). `a` must be the string `'a'`, never `undefined`: hast-util-to-jsx-
-// runtime reads explicit undefined values out of the components map and
-// forwards them straight to React.createElement, which then throws #130
-// ("Element type is invalid: ... got: undefined") and unmounts the whole tree
-// as soon as the markdown contains a link.
-const MD_COMPONENTS_PLAIN = {
-  pre: PreBlock as any,
-  code: InlineCode as any,
-  table: TableBlock as any,
-  img: MarkdownImage as any,
-  a: 'a',
-} as any;
+// preview, the command result panel). `a` must be the string `'a'`, never
+// `undefined`: hast-util-to-jsx-runtime reads explicit undefined values out of
+// the components map and forwards them straight to React.createElement, which
+// then throws #130 ("Element type is invalid: ... got: undefined") and unmounts
+// the whole tree as soon as the markdown contains a link.
 
 
 // Base component map for the other <Markdown> call sites (command result panel,
@@ -189,12 +226,12 @@ function remoteMediaName(href: string): string {
 // be captured in a closure here. The result is memoized per handler identity:
 // the parent passes a useCallback-stable handler, so this map is built once and
 // react-markdown is not handed a fresh `components` object on every render.
-function buildFileComponents(onOpenFile: (path: string, fileName: string) => void) {
+function buildFileComponents(onOpenFile: (path: string, fileName: string) => void, project?: string) {
   return {
     pre: PreBlock as any,
     code: InlineCode as any,
     table: TableBlock as any,
-    img: MarkdownImage as any,
+    img: ((props: any) => <MarkdownImage {...props} project={project} />) as any,
     a: ({ href, children, ...props }: any) => (
       <a
         {...props}
@@ -206,6 +243,15 @@ function buildFileComponents(onOpenFile: (path: string, fileName: string) => voi
             const parts = href.split('/');
             const fileName = parts[parts.length - 1] || 'file';
             onOpenFile(href, decodeURIComponent(fileName));
+            return;
+          }
+          // A relative path is a project file, resolved against this origin.
+          // Without this the click navigates to /chat/<project>/<path> and 404s.
+          const resolved = resolveProjectFileHref(href, project);
+          if (resolved) {
+            e.preventDefault();
+            const name = resolved.split(/[?#]/)[0].split('/').pop() || 'file';
+            onOpenFile(resolved, decodeURIComponent(name));
             return;
           }
           if (isRemoteURL(href) && remoteMediaKind(href)) {
@@ -220,10 +266,25 @@ function buildFileComponents(onOpenFile: (path: string, fileName: string) => voi
   } as any;
 }
 
-function RenderMarkdownInner({ content, onOpenFile, streaming }: { content: string; onOpenFile?: (path: string, fileName: string) => void; streaming?: boolean }) {
+// Same map without a link handler: images still resolve project-relative paths,
+// links stay ordinary anchors.
+const PLAIN_COMPONENTS = buildPlainComponents();
+function buildPlainComponents(project?: string) {
+  return {
+    pre: PreBlock as any,
+    code: InlineCode as any,
+    table: TableBlock as any,
+    img: ((props: any) => <MarkdownImage {...props} project={project} />) as any,
+    a: 'a',
+  } as any;
+}
+
+function RenderMarkdownInner({ content, onOpenFile, streaming, project }: { content: string; onOpenFile?: (path: string, fileName: string) => void; streaming?: boolean; project?: string }) {
   const components = useMemo(
-    () => (onOpenFile ? buildFileComponents(onOpenFile) : MD_COMPONENTS_PLAIN),
-    [onOpenFile],
+    () => (onOpenFile
+      ? buildFileComponents(onOpenFile, project)
+      : (project ? buildPlainComponents(project) : PLAIN_COMPONENTS)),
+    [onOpenFile, project],
   );
   // `streaming` is deliberately NOT a dependency of the `components` memo above:
   // it is delivered down the tree via context so the memoized code-block
