@@ -25,6 +25,9 @@ export type BridgeIncoming =
   | { type: 'preview_start'; ref_id: string; session_key: string; session_id?: string; reply_ctx: string; content: string }
   | { type: 'update_message'; session_key: string; preview_handle: string; content: string }
   | { type: 'delete_message'; session_key: string; preview_handle: string }
+  | { type: 'image'; session_key: string; reply_ctx: string; data: string; mime_type?: string; file_name?: string; path?: string }
+  | { type: 'file'; session_key: string; reply_ctx: string; data: string; mime_type?: string; file_name?: string; path?: string }
+  | { type: 'audio'; session_key: string; reply_ctx: string; data: string; format?: string; path?: string }
   | { type: 'error'; code: string; message: string }
   | { type: 'pong'; ts: number }
   | { type: string; [key: string]: any };
@@ -197,7 +200,7 @@ export class BridgeConnection {
         type: 'register',
         platform: this.opts.platformName,
         client_id: this.opts.clientID,
-        capabilities: ['text', 'card', 'buttons', 'typing', 'update_message', 'preview', 'reconstruct_reply', 'image', 'file'],
+        capabilities: ['text', 'card', 'buttons', 'typing', 'update_message', 'preview', 'reconstruct_reply', 'image', 'file', 'audio', 'delete_message'],
         // progress_max_entries: 0 = show all progress entries (the default
         // 10-entry cap exists for IM message-size limits; Web streams over
         // WebSocket and has no such limit).

@@ -24,6 +24,21 @@ export interface HistoryAttachment {
   size?: number;
 }
 
+// An attachment the agent sent as its own bridge frame (`image` / `file` /
+// `audio`), rather than one the user attached. The bytes either arrive inline
+// as base64 or — once the connector has persisted them — as a work-dir relative
+// path served by /files. Rendering lives in InlineMedia; the reducer only
+// records the payload so the row survives re-renders.
+export interface InlineMediaPayload {
+  kind: 'image' | 'file' | 'audio';
+  /** Raw base64, no `data:` prefix. */
+  data?: string;
+  mimeType?: string;
+  name?: string;
+  /** Slash path relative to the project workDir, e.g. ".heron-connect/history-attachments/s89/a.png". */
+  path?: string;
+}
+
 export interface ChatMsg {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -34,6 +49,8 @@ export interface ChatMsg {
   imageUrl?: string;
   fileName?: string;
   fileSize?: number;
+  /** Agent-sent attachment carried by its own bridge frame. */
+  media?: InlineMediaPayload;
   // Local media attached by the user in this message (rendered before content).
   localMedia?: PickItem[];
   // Persisted attachments from session history (rendered on reload).

@@ -216,6 +216,60 @@ describe('progress card streaming', () => {
   });
 });
 
+// ── Agent-sent attachments ───────────────────────────────────
+//
+// The bridge pushes an image/file/audio as its own frame (SendImage /
+// SendFile / SendAudio). Until the reducer handled them they fell through to
+// the default branch and disappeared, so a picture the agent produced simply
+// never showed up. These pin the frame→row mapping.
+
+describe('agent-sent attachments', () => {
+  it('turns an image frame into its own assistant row', () => {
+    const s = applyFrame(emptySlice(), frame({
+      type: 'image', session_key: KEY_A, reply_ctx: 'rc',
+      data: 'iVBORw0KGgo=', mime_type: 'image/png', file_name: 'chart.png',
+    } as any));
+
+    expect(s.messages).toHaveLength(1);
+    expect(s.messages[0].role).toBe('assistant');
+    expect(s.messages[0].media).toMatchObject({
+      kind: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png', name: 'chart.png',
+    });
+  });
+
+  it('keeps the persisted path when the bridge supplied one', () => {
+    const s = applyFrame(emptySlice(), frame({
+      type: 'file', session_key: KEY_A, reply_ctx: 'rc',
+      data: 'ZGF0YQ==', mime_type: 'text/plain', file_name: 'run.log',
+      path: '.heron-connect/history-attachments/s89/run.log',
+    } as any));
+
+    expect(s.messages[0].media?.path).toBe('.heron-connect/history-attachments/s89/run.log');
+  });
+
+  it('maps the audio container name onto a playable mime type', () => {
+    const s = applyFrame(emptySlice(), frame({
+      type: 'audio', session_key: KEY_A, reply_ctx: 'rc', data: 'UklGRg==', format: 'ogg',
+    } as any));
+
+    // "ogg" is a container name, not a MIME type: a blob typed with it is
+    // silently unplayable.
+    expect(s.messages[0].media).toMatchObject({ kind: 'audio', mimeType: 'audio/ogg' });
+  });
+
+  it('settles the streaming answer first, so the attachment is not folded into it', () => {
+    const s0 = sliceWith(assistant('s1', 'partial answer', { streaming: true, previewHandle: 'h1' }));
+    const s = applyFrame(s0, frame({
+      type: 'file', session_key: KEY_A, reply_ctx: 'rc', data: 'ZGF0YQ==', file_name: 'run.log',
+    } as any));
+
+    expect(s.messages).toHaveLength(2);
+    expect(s.messages[0].streaming).toBe(false);
+    expect(s.messages[0].content).toBe('partial answer');
+    expect(s.messages[1].media?.kind).toBe('file');
+  });
+});
+
 // ── History merge (the "switched away and back" case) ────────
 
 describe('mergeHistoryIntoSlice', () => {

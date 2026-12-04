@@ -2449,17 +2449,18 @@ export default function ChatView() {
           just above the input bar, however tall the composer grows (multi-line
           draft, attachment chips). Anchoring it to the column's bottom instead
           would need the composer's height, which is not fixed.
-          The button itself is icon-only (ArrowDown) and sits in the
-          bottom-right, just above the input bar. */}
+          `bottom-full` + a margin keeps the button entirely in the transcript
+          area: half-overlapping the border put it on the same line as the
+          attachment chips that open inside the composer. */}
       <div className="relative border-t border-gray-200 dark:border-gray-800 pt-3 shrink-0">
-        {/* The jump button sits on this container's top edge, exactly where the
-            prompt panel opens — hide it while the panel is out. */}
+        {/* The jump button sits above this container's top edge, exactly where
+            the prompt panel opens — hide it while the panel is out. */}
         {!atBottom && messages.length > 0 && !promptsOpen && (
           <button
             type="button"
             onClick={jumpToBottom}
             className={cn(
-              'absolute right-4 -translate-y-1/2 z-30',
+              'absolute right-4 bottom-full mb-2 z-30',
               'flex items-center justify-center w-9 h-9 rounded-full',
               'bg-white/95 backdrop-blur-xl border border-gray-200/80 shadow-lg shadow-black/10',
               'text-gray-500 hover:text-accent hover:border-accent/40 active:scale-95',
