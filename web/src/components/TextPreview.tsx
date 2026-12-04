@@ -80,6 +80,10 @@ const OVERSCAN = 20;
 const LONG_LINE = 1000;
 const FONT_KEY = 'cc_text_font';
 const WRAP_KEY = 'cc_text_wrap';
+/** Reused: one encoder per line would allocate on every slice. */
+const UTF8 = new TextEncoder();
+/** Scroll-driven bookmark writes are throttled to this interval. */
+const BOOKMARK_THROTTLE_MS = 250;
 
 const readNumber = (key: string, fallback: number): number => {
   try {
@@ -200,6 +204,20 @@ export default function TextPreview({ totalSize, readChunk, labels, onDownload, 
   const abortRef = useRef<AbortController | null>(null);
   const rafRef = useRef(0);
   const scrollTopRef = useRef(0);
+  /**
+   * Absolute byte offset where each loaded line starts, indexed the same way as
+   * rawRef: entry 0 belongs to line lineBaseRef + 1. This is what lets a
+   * bookmark point at the line the reader is looking at instead of at how far
+   * the file has been read.
+   */
+  const lineStartsRef = useRef<number[]>([]);
+  /**
+   * Byte offset where the unfinished tail (pendingRef) starts, when the
+   * previous slice ended mid-line. Null when the slice ended on a newline.
+   */
+  const pendingStartRef = useRef<number | null>(null);
+  const lineHeightRef = useRef(0);
+  const lastBookmarkRef = useRef(0);
 
   const fontSize = FONT_SIZES[fontIndex] ?? FONT_SIZES[DEFAULT_FONT_INDEX];
   const lineHeight = Math.round(fontSize * LINE_RATIO);
@@ -207,6 +225,7 @@ export default function TextPreview({ totalSize, readChunk, labels, onDownload, 
   const charsPerLine = wrap ? Math.max(20, Math.floor((widthRef.current || 640) / (fontSize * 0.62))) : 0;
   const charsRef = useRef(charsPerLine);
   charsRef.current = charsPerLine;
+  lineHeightRef.current = lineHeight;
   const fontIndexRef = useRef(fontIndex);
   fontIndexRef.current = fontIndex;
 
@@ -246,21 +265,22 @@ export default function TextPreview({ totalSize, readChunk, labels, onDownload, 
     setRowsVersion((v) => v + 1);
   }, []);
 
-  const persist = useCallback((finished: boolean) => {
-    if (!scope) return;
-    if (finished) {
-      // Reaching the end means the next open should start over.
-      forgetTextPosition(scope);
-      return;
-    }
-    // The bookmark must land on a line start, so the bytes of the pending
-    // partial line are subtracted: resuming there continues with a whole line.
-    const pendingBytes = pendingRef.current ? new TextEncoder().encode(pendingRef.current).length : 0;
-    saveTextPosition(scope, {
-      offset: Math.max(0, offsetRef.current - pendingBytes),
-      line: lineBaseRef.current + rawRef.current.length,
-      size: totalSize,
-    });
+  // A bookmark records WHERE THE READER IS, not how much has been read.
+  //
+  // It used to be written at the end of every slice, using the read cursor —
+  // which meant each reopen advanced it by one slice (128 KB, then 1 MB per
+  // scroll). Reloading twice could land the reader a megabyte away from where
+  // they were, with no scroll of their own to blame. The read cursor is not a
+  // position the reader chose; the top visible line is.
+  const saveViewportBookmark = useCallback(() => {
+    if (!scope || doneRef.current) return;
+    const el = scrollRef.current;
+    if (!el || rawRef.current.length === 0) return;
+    const row = rowsRef.current[Math.floor(el.scrollTop / (lineHeightRef.current || 1))];
+    if (!row) return;
+    const offset = lineStartsRef.current[row.no - lineBaseRef.current - 1];
+    if (typeof offset !== 'number' || !Number.isFinite(offset)) return;
+    saveTextPosition(scope, { offset, line: Math.max(0, row.no - 1), size: totalSize });
   }, [scope, totalSize]);
 
   const load = useCallback(async () => {
@@ -274,25 +294,46 @@ export default function TextPreview({ totalSize, readChunk, labels, onDownload, 
     const controller = new AbortController();
     abortRef.current = controller;
     const limit = offsetRef.current === 0 ? PREVIEW_LIMITS.firstChunk : PREVIEW_LIMITS.nextChunk;
+    // Where this slice starts. The first line's start is carried separately: a
+    // line split across slices began in the previous one, and the decoder may
+    // still be holding a partial multi-byte character of it, so it cannot be
+    // recovered from the slice offset minus the pending text's length.
+    const blockStart = offsetRef.current;
     try {
       const chunk = await readChunk(offsetRef.current, limit, controller.signal);
       if (!aliveRef.current || seq !== seqRef.current) return;
       if (!decoderRef.current) decoderRef.current = createTextDecoder(chunk.bytes);
       const text = decoderRef.current.decode(chunk.bytes, { stream: true });
-      const parts = (pendingRef.current + text).split('\n');
-      pendingRef.current = parts.pop() ?? '';
-      if (!chunk.truncated && pendingRef.current) {
+      const segments = (pendingRef.current + text).split('\n');
+      let tail = segments.pop() ?? '';
+      if (!chunk.truncated && tail) {
         // The file ends without a trailing newline: the tail is a real line.
-        parts.push(pendingRef.current);
-        pendingRef.current = '';
+        segments.push(tail);
+        tail = '';
       }
-      if (parts.length > 0) appendLines(parts);
+      pendingRef.current = tail;
+      // Record each line's starting byte before appending, so a bookmark can
+      // be turned back into a slice offset.
+      let cursor = pendingStartRef.current ?? blockStart;
+      if (segments.length > 0) {
+        const starts = lineStartsRef.current;
+        for (const line of segments) {
+          starts.push(cursor);
+          cursor += UTF8.encode(line).length + 1;
+        }
+        appendLines(segments);
+      }
+      // The unfinished tail starts right after the last complete line. Set even
+      // when this slice held no newline at all (one very long line), so the
+      // next slice still knows where that line began.
+      pendingStartRef.current = tail ? cursor : null;
       offsetRef.current = chunk.offset + chunk.returned;
       setLoadedBytes(offsetRef.current);
       const finished = !chunk.truncated;
       doneRef.current = finished;
       setDone(finished);
-      persist(finished);
+      // Reading to the end clears the bookmark: the next open should start over.
+      if (finished && scope) forgetTextPosition(scope);
     } catch (e) {
       if (!aliveRef.current || controller.signal.aborted || seq !== seqRef.current) return;
       setError(e instanceof Error ? e.message : String(e));
@@ -303,7 +344,7 @@ export default function TextPreview({ totalSize, readChunk, labels, onDownload, 
         if (aliveRef.current) setLoading(false);
       }
     }
-  }, [appendLines, persist, readChunk]);
+  }, [appendLines, readChunk, scope]);
 
   // Mount: resume from the bookmark (if any), then read the first slice.
   useEffect(() => {
@@ -369,11 +410,18 @@ export default function TextPreview({ totalSize, readChunk, labels, onDownload, 
       rafRef.current = requestAnimationFrame(() => {
         rafRef.current = 0;
         setScrollTop(scrollTopRef.current);
+        // Remember where the reader stopped, not how far the file was read.
+        // Throttled: a scroll storm must not write localStorage every frame.
+        const now = Date.now();
+        if (now - lastBookmarkRef.current >= BOOKMARK_THROTTLE_MS) {
+          lastBookmarkRef.current = now;
+          saveViewportBookmark();
+        }
       });
     }
     // Pull the next slice before the reader reaches the end.
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 400) void load();
-  }, [load]);
+  }, [load, saveViewportBookmark]);
 
   const rows = rowsRef.current;
   const total = rows.length;
@@ -411,6 +459,8 @@ export default function TextPreview({ totalSize, readChunk, labels, onDownload, 
     if (loading) return;
     rawRef.current = [];
     rowsRef.current = [];
+    lineStartsRef.current = [];
+    pendingStartRef.current = null;
     lineBaseRef.current = 0;
     offsetRef.current = 0;
     pendingRef.current = '';

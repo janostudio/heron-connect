@@ -62,10 +62,14 @@ function serve(bytes: Uint8Array, chunkSize: number) {
   return { readChunk, offsets };
 }
 
-async function mount(readChunk: (offset: number, limit: number) => Promise<PreviewChunk>, totalSize: number) {
+async function mount(
+  readChunk: (offset: number, limit: number) => Promise<PreviewChunk>,
+  totalSize: number,
+  scope?: string,
+) {
   root = createRoot(container);
   await act(async () => {
-    root!.render(<TextPreview totalSize={totalSize} readChunk={readChunk} labels={LABELS} />);
+    root!.render(<TextPreview totalSize={totalSize} readChunk={readChunk} labels={LABELS} scope={scope} />);
     await new Promise((r) => setTimeout(r, 0));
   });
 }
@@ -166,5 +170,120 @@ describe('TextPreview', () => {
     expect(container.textContent).toContain('kept line');
     expect(container.textContent).toContain(LABELS.failed);
     expect(container.textContent).toContain('network down');
+  });
+});
+
+// The bookmark answers "where was I reading", so these pin the two ways it can
+// get that wrong: recording how far the file was READ (which pushed the
+// position forward on every reopen) and then resuming from it.
+describe('TextPreview bookmarks', () => {
+  const SCOPE = 'a/notes.txt';
+  // 4000 lines of 10 ASCII bytes + newline: ~44 KB, comfortably over the 8 KB
+  // threshold below which a bookmark is not worth keeping.
+  const lines = Array.from({ length: 4000 }, (_, i) => `line-${String(i + 1).padStart(5, '0')}`);
+  const bytes = new TextEncoder().encode(lines.join('\n'));
+
+  /** Absolute byte offset where `lineNo` (1-based) starts. */
+  const offsetOfLine = (lineNo: number) => {
+    let at = 0;
+    for (let i = 0; i < lineNo - 1; i++) at += new TextEncoder().encode(lines[i]).length + 1;
+    return at;
+  };
+
+  const stored = (scope: string = SCOPE): { offset: number; line: number; size: number } | null => {
+    const raw = localStorage.getItem(`cc_text_pos:${scope}`);
+    return raw ? JSON.parse(raw) : null;
+  };
+
+  const scroller = () => container.querySelector('.overflow-auto') as HTMLDivElement;
+
+  async function scrollToTop(top: number) {
+    const el = scroller();
+    await act(async () => {
+      el.scrollTop = top;
+      el.dispatchEvent(new Event('scroll'));
+      await new Promise((r) => setTimeout(r, 40));
+    });
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+    // jsdom does not provide a frame clock by default; the component throttles
+    // scroll work through requestAnimationFrame.
+    (globalThis as any).requestAnimationFrame = (cb: (t: number) => void) =>
+      setTimeout(() => cb(Date.now()), 0) as unknown as number;
+    (globalThis as any).cancelAnimationFrame = (id: number) => clearTimeout(id);
+  });
+
+  it('does not move the bookmark just by reopening the file', async () => {
+    // The regression: the bookmark used to be written at the end of every
+    // slice, so each reopen resumed one slice further — 128 KB, then 1 MB per
+    // scroll — with no scroll of the reader's own.
+    const first = serve(bytes, 20 * 1024);
+    await mount(first.readChunk, bytes.length, SCOPE);
+    expect(stored()).toBeNull(); // opened but never scrolled: nothing to remember
+
+    act(() => { root!.unmount(); });
+    root = null;
+
+    const second = serve(bytes, 20 * 1024);
+    await mount(second.readChunk, bytes.length, SCOPE);
+    expect(second.offsets[0]).toBe(0);
+  });
+
+  it('remembers the line at the top of the viewport, not the read cursor', async () => {
+    const lineHeight = Math.round(14 * 1.65);
+    const { readChunk } = serve(bytes, 20 * 1024);
+    await mount(readChunk, bytes.length, SCOPE);
+
+    await scrollToTop(lineHeight * 1000); // line 1001 is at the top, past the 8 KB bookmark floor
+
+    const saved = stored();
+    expect(saved).not.toBeNull();
+    expect(saved!.line).toBe(1000);
+    expect(saved!.offset).toBe(offsetOfLine(1001));
+    // The read cursor is far ahead of line 101 by now (20 KB per slice); the
+    // bookmark must not have followed it.
+    expect(saved!.offset).toBeLessThan(20 * 1024);
+  });
+
+  it('resumes from the remembered line', async () => {
+    const lineHeight = Math.round(14 * 1.65);
+    const first = serve(bytes, 20 * 1024);
+    await mount(first.readChunk, bytes.length, SCOPE);
+    await scrollToTop(lineHeight * 900);
+
+    const saved = stored()!;
+    act(() => { root!.unmount(); });
+    root = null;
+
+    const second = serve(bytes, 20 * 1024);
+    await mount(second.readChunk, bytes.length, SCOPE);
+
+    expect(second.offsets[0]).toBe(saved.offset);
+    expect(container.textContent).toContain(lines[900]);
+    expect(container.textContent).toContain(LABELS.resumed);
+  });
+
+  it('counts multi-byte lines in bytes, across slice boundaries', async () => {
+    // The offset has to be a byte position: a line of CJK text is three times
+    // its character count, and the slices here cut mid-character, so a
+    // character-based count would resume inside the previous line.
+    const zh = Array.from({ length: 2000 }, (_, i) => `第${i}行内容`);
+    const zhBytes = new TextEncoder().encode(zh.join('\n'));
+    const scope = 'a/zh.txt';
+    const lineHeight = Math.round(14 * 1.65);
+    const { readChunk } = serve(zhBytes, 12 * 1024); // not a multiple of the 13-byte line: cuts mid-character
+
+    await mount(readChunk, zhBytes.length, scope);
+    await scrollToTop(lineHeight * 800);
+
+    let expected = 0;
+    for (let i = 0; i < 800; i++) expected += new TextEncoder().encode(zh[i]).length + 1;
+
+    const saved = stored(scope);
+    expect(saved).not.toBeNull();
+    expect(saved!.line).toBe(800);
+    expect(saved!.offset).toBe(expected);
   });
 });
