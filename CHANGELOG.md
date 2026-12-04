@@ -1,5 +1,31 @@
 # Changelog
 
+## v1.12.0 (2026-12-04)
+
+### Added
+
+- **A reply can reference a project file by relative path.** `![shot](screenshot.png)`
+  used to resolve against the page URL — `/chat/<project>/<session>/screenshot.png`
+  — and 404; only a hard-coded `/api/v1/files/...` worked, and that address goes
+  stale the moment the deployment moves to another host, port or path prefix. A
+  relative path is now read as "a file under this project's work directory", with
+  the origin supplied by the client, so the same message keeps working wherever
+  it is served from. Images are fetched with the bearer token instead of being
+  handed to `<img src>` (an image element sends no Authorization header, so a
+  token-only session would get a 401), and a link opens the built-in preview
+  rather than navigating away. Paths that contain `..` are left untouched, so a
+  message cannot reach outside the project.
+
+### Fixed
+
+- **The text preview remembers where you were reading, not how much had been
+  read.** The bookmark was written at the end of every slice from the read
+  cursor, so each reload advanced it by one slice — 128 KB, then 1 MB per scroll
+  — no matter where the reader had stopped. Reloading twice could land a
+  megabyte away from the line being read. It now records the byte offset of the
+  first visible line when scrolling, and resumes there; reading to the end still
+  clears it.
+
 ## v1.11.0 (2026-12-04)
 
 ### Added
