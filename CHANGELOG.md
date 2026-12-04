@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.12.2 (2026-12-04)
+
+### Fixed
+
+- **Images referenced by a relative path in a reply now load.** The path was
+  resolved to `/api/v1/files/<project>/<path>` and then handed to a helper that
+  prepends `/api/v1` itself, so the request went to
+  `/api/v1/api/v1/files/...` and 404'd — every `![shot](screenshot.png)` was
+  broken in v1.12.0 and v1.12.1. The prefix is now stripped once on the way into
+  the request; the resolved full path is still what the link handler receives.
+
+### Notes
+
+- The v1.12.1 entry said the `linux-x64` package for v1.12.0 "never became
+  retrievable". It did — the registry's tarball propagation took about ten
+  minutes, and every package from both releases resolves now. That wording
+  recorded what the registry answered at the time, not what turned out to be
+  true.
+
 ## v1.12.1 (2026-12-04)
 
 ### Fixed
