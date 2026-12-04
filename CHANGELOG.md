@@ -1,5 +1,40 @@
 # Changelog
 
+## v1.11.0 (2026-12-04)
+
+### Added
+
+- **Attachments and voice the agent sends now appear in the web chat.** The
+  connector already pushed `image` / `file` / `audio` frames, but the chat
+  reducer had no branch for them and dropped every one on the floor — an
+  attachment the agent produced was simply invisible. Each frame now becomes its
+  own message: images open in the zoomable viewer, files and audio offer a
+  download, audio plays inline. Bytes are exposed as a blob object URL (revoked
+  on unmount) rather than a `data:` URL, and a frame that carries a work-dir path
+  is preferred over its inline copy, so the row does not change appearance
+  between a live delivery and a history replay.
+- **Conversations can be deleted from the sessions page.** The action goes
+  through a confirmation that names the conversation. A session with a turn in
+  flight or a pending permission prompt is refused (409) instead of being
+  removed from under the running agent; otherwise the agent's own transcript is
+  deleted first and the local record — including its session-key binding —
+  follows.
+
+### Fixed
+
+- **The progress block no longer spins forever.** The web client never declared
+  `delete_message`, so the engine's preview cleanup returned `ErrNotSupported`
+  and the last streaming bubble stayed marked as in progress until the session
+  was reset. It now finalizes at the end of each turn and keeps the thinking and
+  tool steps it accumulated.
+- **The copy button no longer straddles the bubble edge.** A negative bottom
+  offset left it half outside the bubble, floating in the gap before the next
+  message. It sits inside the bubble's bottom-right corner.
+- **The "jump to latest" button no longer sits on the composer border.** It was
+  anchored to the input area's top edge and offset by half its own height, which
+  put it in the same band as the attachment chips that open inside the composer.
+  It now floats entirely above the input area.
+
 ## v1.10.0 (2026-12-04)
 
 ### Added
