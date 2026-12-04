@@ -106,6 +106,18 @@ describe('register frame', () => {
     expect(frame.metadata.version).toBe('2.0.0');
     expect(h.statuses).toContain('connected');
   });
+
+  it('advertises delete_message so progress blocks can be finalized', () => {
+    const h = newHarness();
+    const sock = connectFirst(h);
+
+    const { capabilities } = JSON.parse(sock.sent[0]) as { capabilities: string[] };
+    // The engine only sends delete_message to adapters that declare it. Without
+    // the declaration DeletePreviewMessage returns ErrNotSupported, the engine
+    // falls back to "send the full reply separately", and the preview bubble it
+    // left behind stays marked as streaming forever.
+    expect(capabilities).toContain('delete_message');
+  });
 });
 
 describe('visibility driven reconnect', () => {

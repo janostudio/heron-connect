@@ -301,6 +301,37 @@ function appendToolFrame(slice: SessionSlice, frame: ToolFrame, stamp: string): 
  * and is injectable so the timestamp rules (first-visible-response wins, never
  * overwritten) can be asserted deterministically in tests.
  */
+// audioMimeType maps the container name reported on an audio frame onto the
+// MIME type a Blob needs. The bridge sends a bare format ("ogg", "mp3"), and a
+// blob typed "ogg" is not playable — <audio> would refuse it. Unknown values
+// fall back to audio/mpeg, the one container every browser accepts.
+export function audioMimeType(format?: string): string {
+  const f = (format || '').toLowerCase().trim().replace(/^\./, '');
+  switch (f) {
+    case 'ogg':
+    case 'oga':
+    case 'opus':
+      return 'audio/ogg';
+    case 'mp3':
+    case 'mpeg':
+      return 'audio/mpeg';
+    case 'wav':
+    case 'wave':
+      return 'audio/wav';
+    case 'm4a':
+    case 'mp4':
+      return 'audio/mp4';
+    case 'aac':
+      return 'audio/aac';
+    case 'webm':
+      return 'audio/webm';
+    case 'flac':
+      return 'audio/flac';
+    default:
+      return 'audio/mpeg';
+  }
+}
+
 export function applyFrame(slice: SessionSlice, msg: BridgeIncoming, previewHandle?: string, now?: string): SessionSlice {  const stamp = now || nowStamp();
 
   // A pending slash command claims the next reply/card and routes it to the
@@ -495,6 +526,44 @@ export function applyFrame(slice: SessionSlice, msg: BridgeIncoming, previewHand
           timestamp: stamp,
         }],
         typing: false,
+      };
+    }
+
+    case 'image':
+    case 'file':
+    case 'audio': {
+      // The agent pushed an attachment as its own frame. It is a standalone
+      // assistant row, not part of the streaming answer, so settle whatever is
+      // streaming first — same treatment as a card.
+      const media = msg as {
+        type: 'image' | 'file' | 'audio';
+        data?: string;
+        mime_type?: string;
+        file_name?: string;
+        path?: string;
+        format?: string;
+      };
+      return {
+        ...slice,
+        typing: false,
+        messages: [...settledMessages(slice.messages), {
+          id: `media-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          role: 'assistant',
+          content: '',
+          media: {
+            kind: media.type,
+            data: media.data,
+            // The audio frame carries a bare format ("ogg", "mp3"), which is
+            // not a MIME type — a blob built with it does not play. Map the
+            // usual container names onto what <audio> expects.
+            mimeType: media.type === 'audio'
+              ? audioMimeType(media.format)
+              : media.mime_type,
+            name: media.file_name,
+            path: media.path,
+          },
+          timestamp: stamp,
+        }],
       };
     }
 

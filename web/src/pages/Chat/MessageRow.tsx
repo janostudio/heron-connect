@@ -8,6 +8,7 @@ import {
   HistoryImage, MsgCopyButton,
 } from './markdownBlocks';
 import type { ChatMsg } from './chatMessage';
+import { InlineMedia } from './InlineMedia';
 import { formatMessageTime, fullMessageTime } from './messageTime';
 import { ZoomableImage } from '@/components/ZoomableImage';
 
@@ -30,7 +31,7 @@ interface Props {
 function MessageRowInner({ msg, projectName, onOpenFile, onCardAction }: Props) {
   const { t, i18n } = useTranslation();
   const isUser = msg.role === 'user';
-  const isEmpty = !msg.content && !msg.card && !msg.buttons && !msg.imageUrl && !msg.fileName && !msg.localMedia?.length && !msg.historyAttachments?.length;
+  const isEmpty = !msg.content && !msg.card && !msg.buttons && !msg.imageUrl && !msg.fileName && !msg.media && !msg.localMedia?.length && !msg.historyAttachments?.length;
 
   // Formatted here rather than by the memoized parent: the stamp lives on the
   // message itself, so deriving the label in-place keeps every prop identity-
@@ -81,6 +82,8 @@ function MessageRowInner({ msg, projectName, onOpenFile, onCardAction }: Props) 
             <CardBlock card={msg.card} onAction={onCardAction} />
           ) : msg.format === 'buttons' && msg.buttons ? (
             <ButtonsBlock content={msg.content} buttons={msg.buttons} onAction={onCardAction} />
+          ) : msg.media ? (
+            <InlineMedia media={msg.media} projectName={projectName} />
           ) : msg.format === 'image' && msg.imageUrl ? (
             <ImageBlock url={msg.imageUrl} />
           ) : msg.format === 'file' && msg.fileName ? (

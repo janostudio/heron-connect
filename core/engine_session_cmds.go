@@ -14,6 +14,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -785,4 +786,69 @@ func mergeStreamDisplayContent(streamContent, lastAssistantSegment, finalRespons
 		return streamContent
 	}
 	return streamContent + "\n\n" + finalResponse
+}
+
+// Errors returned by DeleteSessionByID. They are exported so the management API
+// can map each one onto its own status code instead of collapsing every refusal
+// into a 404.
+var (
+	ErrSessionNotFound = errors.New("session not found")
+	ErrSessionBusy     = errors.New("the session is running; stop it before deleting")
+)
+
+// DeleteSessionByID removes a conversation by its local id, applying the rules
+// that make sense for a conversation list where every entry is its own session
+// key:
+//
+//   - a conversation with a turn in flight or a pending permission prompt is
+//     refused: deleting the snapshot would leave the engine writing into a
+//     record the list no longer shows;
+//   - when the agent can delete its own transcript, that happens first, so a
+//     local record never outlives the file it points at.
+//
+// Unlike the /delete command this does NOT refuse the session a user key is
+// currently bound to. A web conversation is its own key, so that session is
+// always the bound one — refusing it would make every conversation undeletable.
+// Deleting it is safe: the manager drops the binding with the record, and the
+// next message simply creates a fresh session.
+//
+// The agent-side delete is best effort in one direction only: if it fails the
+// local record is kept, so the UI never reports a deletion that did not happen.
+//
+// Known window: the busy check and the delete are not one atomic step, so a
+// message arriving in between can start a turn on a session that is about to
+// disappear. That turn finishes and writes into the detached record — it does
+// not corrupt anything else, and the result is simply not reachable from the
+// list. Closing the window would mean evicting the interactive state while
+// holding interactiveMu, which is worse: a turn that registered in between
+// would lose its state and hang with nothing to cancel it.
+func (e *Engine) DeleteSessionByID(id string) error {
+	if id == "" {
+		return ErrSessionNotFound
+	}
+	sessions := e.GetSessions()
+	if sessions == nil || sessions.FindByID(id) == nil {
+		return ErrSessionNotFound
+	}
+
+	idToKey, _ := sessions.SessionKeyMap()
+	if key, ok := idToKey[id]; ok {
+		if state, ok := e.InteractiveSessionTurnStates()[key]; ok && (state.Running || state.WaitingPermission) {
+			return ErrSessionBusy
+		}
+	}
+
+	session := sessions.FindByID(id)
+	if deleter, ok := e.agent.(SessionDeleter); ok && session != nil {
+		if agentSessionID := session.GetAgentSessionID(); agentSessionID != "" {
+			if err := deleter.DeleteSession(e.ctx, agentSessionID); err != nil {
+				return fmt.Errorf("delete agent session %q: %w", agentSessionID, err)
+			}
+		}
+	}
+
+	if !sessions.DeleteByID(id) {
+		return ErrSessionNotFound
+	}
+	return nil
 }

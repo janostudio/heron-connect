@@ -2616,11 +2616,21 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 	mgmtJSON(w, http.StatusOK, data)
 
 	case http.MethodDelete:
-		if e.GetSessions().DeleteByID(sessionID) {
-			mgmtOK(w, "session deleted")
-		} else {
-			mgmtError(w, http.StatusNotFound, "session not found")
+		// Same rules as the /delete command: refuse the bound conversation and
+		// any session with work in flight, otherwise a turn keeps writing into a
+		// record the list no longer shows.
+		if err := e.DeleteSessionByID(sessionID); err != nil {
+			switch {
+			case errors.Is(err, core.ErrSessionBusy):
+				mgmtError(w, http.StatusConflict, err.Error())
+			case errors.Is(err, core.ErrSessionNotFound):
+				mgmtError(w, http.StatusNotFound, "session not found")
+			default:
+				mgmtError(w, http.StatusInternalServerError, err.Error())
+			}
+			return
 		}
+		mgmtOK(w, "session deleted")
 
 	case http.MethodPatch:
 		var body struct {

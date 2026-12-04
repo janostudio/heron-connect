@@ -1,11 +1,13 @@
-import { useEffect, useState, useCallback, useMemo, useRef, type ReactNode } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
-import { MessageSquare, Circle, Filter, Search, Plus, User, Loader2, Clock, Pin, PinOff, Pencil, ExternalLink } from 'lucide-react';
+import { MessageSquare, Circle, Filter, Search, Plus, User, Loader2, Clock, Pin, PinOff, Pencil, ExternalLink, Trash2 } from 'lucide-react';
 import { Badge, Button, EmptyState, Input, Modal } from '@/components/ui';
 import { listProjects, type ProjectSummary } from '@/api/projects';
-import { listSessions, createSession, updateSession, sortSessions, sessionTitle, sessionSource, splitByOrigin, type Session, type SessionSortMode } from '@/api/sessions';
+import { ApiError } from '@/api/client';
+import { listSessions, createSession, updateSession, deleteSession, sortSessions, sessionTitle, sessionSource, splitByOrigin, type Session, type SessionSortMode } from '@/api/sessions';
 import { newConvKey } from '@/lib/webSessionKey';
+import { highlight } from '@/lib/highlight';
 import { reserveTab, openReservedTab } from '@/lib/newTab';
 import { readSortMode, writeSortMode } from '@/lib/sessionSortMode';
 import SessionSortToggle from '@/components/SessionSortToggle';
@@ -35,29 +37,6 @@ function readShowCron(): boolean {
   }
 }
 
-// highlight wraps every case-insensitive occurrence of `query` in `text` with
-// a <mark>, so a history-text hit visibly shows why it matched. Returns the
-// plain string when the query is empty.
-function highlight(text: string, query: string) {
-  const q = query.trim();
-  if (!q) return text;
-  const lower = text.toLowerCase();
-  const lq = q.toLowerCase();
-  const parts: ReactNode[] = [];
-  let from = 0;
-  for (let at = lower.indexOf(lq); at !== -1; at = lower.indexOf(lq, from)) {
-    if (at > from) parts.push(text.slice(from, at));
-    parts.push(
-      <mark key={at} className="bg-amber-200/70 dark:bg-amber-400/30 text-inherit rounded-sm">
-        {text.slice(at, at + q.length)}
-      </mark>,
-    );
-    from = at + q.length;
-  }
-  if (from < text.length) parts.push(text.slice(from));
-  return parts;
-}
-
 export default function SessionList() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -84,6 +63,12 @@ export default function SessionList() {
 
   // Rename modal state
   const [renameTarget, setRenameTarget] = useState<FlatSession | null>(null);
+
+  // Delete confirmation state. Deleting is irreversible — it removes the
+  // agent's own transcript as well — so it always goes through a modal.
+  const [deleteTarget, setDeleteTarget] = useState<FlatSession | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   const fetchData = useCallback(async (q: string) => {
     setLoading(true);
@@ -114,6 +99,32 @@ export default function SessionList() {
       await fetchData(searchRef.current);
     } catch { /* transient */ }
   }, [fetchData]);
+
+  // confirmDelete deletes once the user has agreed to it in the modal. The
+  // backend refuses the bound conversation and anything with a turn in flight
+  // (409); that reason is surfaced verbatim rather than swallowed, otherwise a
+  // refusal looks like a broken button.
+  const confirmDelete = useCallback(async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await deleteSession(deleteTarget._project, deleteTarget.id);
+      setDeleteTarget(null);
+      await fetchData(searchRef.current);
+    } catch (err) {
+      // 409 is the backend's "a turn is running" refusal. Its raw message is
+      // English and names internals, so it never reaches a translated UI;
+      // everything else gets a generic failure line.
+      setDeleteError(
+        err instanceof ApiError && err.status === 409
+          ? t('sessions.deleteActiveHint')
+          : t('sessions.deleteFailed'),
+      );
+    } finally {
+      setDeleting(false);
+    }
+  }, [deleteTarget, fetchData, t]);
 
   useEffect(() => {
     fetchData('');
@@ -354,6 +365,15 @@ export default function SessionList() {
                     >
                       {s.pinned ? <Pin size={12} /> : <PinOff size={12} />}
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => { setDeleteError(''); setDeleteTarget(s); }}
+                      className="p-1 rounded text-gray-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity"
+                      title={t('sessions.delete')}
+                      aria-label={t('sessions.delete')}
+                    >
+                      <Trash2 size={12} />
+                    </button>
                     <span className="text-[10px] text-gray-400 mt-0.5">
                       {timeAgo(s.last_user_at || s.updated_at || s.created_at, t)}
                     </span>
@@ -464,6 +484,35 @@ export default function SessionList() {
           onSaved={async () => { await fetchData(searchRef.current); }}
         />
       )}
+
+      {/* Delete session modal. Irreversible and it takes the agent's own
+          transcript with it, so the target is named and a turn in flight is
+          called out before the user commits. */}
+      <Modal
+        open={!!deleteTarget}
+        onClose={() => { if (!deleting) setDeleteTarget(null); }}
+        title={t('sessions.delete')}
+      >
+        <div className="space-y-3 py-2">
+          <p className="text-sm text-gray-700 dark:text-gray-300">
+            {t('sessions.deleteConfirm', { name: deleteTarget ? sessionTitle(deleteTarget) : '' })}
+          </p>
+          {deleteTarget && (deleteTarget.running || deleteTarget.waiting_permission) && (
+            <p className="text-xs text-amber-600 dark:text-amber-400">
+              {t('sessions.deleteActiveHint')}
+            </p>
+          )}
+          {deleteError && <p className="text-xs text-red-500">{deleteError}</p>}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="secondary" onClick={() => setDeleteTarget(null)} disabled={deleting}>
+              {t('common.cancel')}
+            </Button>
+            <Button onClick={() => void confirmDelete()} loading={deleting}>
+              {t('sessions.delete')}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }
