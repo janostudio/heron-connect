@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.12.1 (2026-12-04)
+
+### Fixed
+
+- **Republish of v1.12.0.** The `linux-x64` platform package never became
+  retrievable for v1.12.0: the publish step reported success and printed the
+  package line, but the registry kept answering "version not found" for it, so a
+  Linux x64 install would have fallen back to the GitHub archive. No source
+  changed — this release publishes the same content under a new version so every
+  platform package resolves.
+
 ## v1.12.0 (2026-12-04)
 
 ### Added
