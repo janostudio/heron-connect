@@ -2596,6 +2596,7 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 		"waiting_permission": waitingPerm,
 		"interruptible":      e.AgentInterruptible(),
 		"history_count":      len(snap.History),
+		"pins":               snap.Pins,
 		"created_at":         snap.CreatedAt,
 		"updated_at":         snap.UpdatedAt,
 		"history":            histJSON,
@@ -2634,31 +2635,52 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 
 	case http.MethodPatch:
 		var body struct {
-			Name   *string `json:"name"`
-			Pinned *bool   `json:"pinned"`
+			Name   *string            `json:"name"`
+			Pinned *bool              `json:"pinned"`
+			Pins   *[]core.MessagePin `json:"pins"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			mgmtError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
-		if body.Name == nil && body.Pinned == nil {
-			mgmtError(w, http.StatusBadRequest, "provide name or pinned")
+		if body.Name == nil && body.Pinned == nil && body.Pins == nil {
+			mgmtError(w, http.StatusBadRequest, "provide name, pinned, or pins")
 			return
 		}
-		ok, err := e.GetSessions().SetSessionMeta(sessionID, body.Name, body.Pinned)
-		if err != nil {
-			mgmtError(w, http.StatusInternalServerError, "update session failed")
-			return
+		if body.Name != nil || body.Pinned != nil {
+			ok, err := e.GetSessions().SetSessionMeta(sessionID, body.Name, body.Pinned)
+			if err != nil {
+				mgmtError(w, http.StatusInternalServerError, "update session failed")
+				return
+			}
+			if !ok {
+				mgmtError(w, http.StatusNotFound, "session not found")
+				return
+			}
 		}
-		if !ok {
-			mgmtError(w, http.StatusNotFound, "session not found")
-			return
+		if body.Pins != nil {
+			ok, err := e.GetSessions().SetSessionPins(sessionID, *body.Pins)
+			if err != nil {
+				mgmtError(w, http.StatusInternalServerError, "update session pins failed")
+				return
+			}
+			if !ok {
+				mgmtError(w, http.StatusNotFound, "session not found")
+				return
+			}
 		}
 		s := e.GetSessions().FindByID(sessionID)
 		resp := map[string]any{"id": sessionID}
 		if s != nil {
 			resp["name"] = normalizeSessionName(s.GetName())
 			resp["pinned"] = s.IsPinned()
+			// Always an array, never null: the field is a list, and the client
+			// reads it back as the stored truth.
+			pins := s.GetPins()
+			if pins == nil {
+				pins = []core.MessagePin{}
+			}
+			resp["pins"] = pins
 		}
 		mgmtJSON(w, http.StatusOK, resp)
 

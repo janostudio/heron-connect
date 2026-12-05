@@ -389,6 +389,12 @@
     "fileTooBig": "Archivo demasiado grande (>1GB)",
     "defaultSession": "Sesión Web",
     "jumpToLatest": "Ir al final",
+    "pins": {
+      "title": "Mensajes fijados",
+      "pin": "Fijar este mensaje",
+      "unpin": "Quitar fijado",
+      "jump": "Ir a este mensaje"
+    },
     "time": {
       "yesterday": "Ayer"
     },

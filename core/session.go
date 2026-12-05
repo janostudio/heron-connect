@@ -43,6 +43,54 @@ func MintWebSessionKey(project string) string {
 	return fmt.Sprintf("bridge:web-admin:%s:conv-%s", project, GenerateToken(12))
 }
 
+// MessagePin is a message bookmarked by the reader inside a conversation.
+//
+// Key identifies the message as a digest of its role and text, computed by the
+// web client: message ids are positional (`hist-<n>`) or per-connection random,
+// so they do not survive a reload, while the text does. Excerpt is the opening
+// characters the rail shows.
+type MessagePin struct {
+	Key     string `json:"key"`
+	Excerpt string `json:"excerpt"`
+}
+
+const (
+	// maxMessagePins caps one conversation's list. The rail is a reading aid,
+	// not an index — past this many it stops helping. The client is not a
+	// hostile writer, but the session record should not be able to grow without
+	// bound on its word either.
+	maxMessagePins = 100
+	// maxMessagePinExcerpt caps one label, counted in runes so a cut never
+	// lands inside a multi-byte character.
+	maxMessagePinExcerpt = 200
+)
+
+// normalizeMessagePins trims labels, drops entries without an identity, and
+// applies the caps above.
+func normalizeMessagePins(pins []MessagePin) []MessagePin {
+	if len(pins) == 0 {
+		return nil
+	}
+	out := make([]MessagePin, 0, len(pins))
+	for _, p := range pins {
+		p.Key = strings.TrimSpace(p.Key)
+		if p.Key == "" {
+			continue
+		}
+		if r := []rune(p.Excerpt); len(r) > maxMessagePinExcerpt {
+			p.Excerpt = string(r[:maxMessagePinExcerpt])
+		}
+		out = append(out, p)
+		if len(out) == maxMessagePins {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // Session tracks one conversation between a user and the agent.
 type Session struct {
 	ID                  string         `json:"id"`
@@ -73,6 +121,11 @@ type Session struct {
 	// lives in memory (see views.go) because a restart drops every connection
 	// and clients re-report within one heartbeat.
 	LastViewClosedAt time.Time `json:"last_view_closed_at"`
+	// Pins are the messages the reader bookmarked inside this conversation.
+	// Stored with the session rather than in one browser, so a bookmark follows
+	// the conversation across devices and survives a reload. Bounded by
+	// normalizeMessagePins.
+	Pins []MessagePin `json:"pins,omitempty"`
 
 	mu   sync.Mutex `json:"-"`
 	busy bool       `json:"-"`
@@ -621,6 +674,22 @@ func (sm *SessionManager) SetSessionMeta(id string, name *string, pinned *bool) 
 	return true, nil
 }
 
+// SetSessionPins replaces a session's pinned messages by its internal ID.
+// Returns false when the session does not exist. Changes are persisted — the
+// list is replaced wholesale because the client owns its order and contents,
+// and one write per edit is cheap at the rate people pin messages.
+func (sm *SessionManager) SetSessionPins(id string, pins []MessagePin) (bool, error) {
+	s := sm.FindByID(id)
+	if s == nil {
+		return false, nil
+	}
+	s.SetPins(normalizeMessagePins(pins))
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	sm.saveLocked()
+	return true, nil
+}
+
 // DeleteByID removes a session by its internal ID from all tracking structures.
 func (sm *SessionManager) DeleteByID(id string) bool {
 	sm.mu.Lock()
@@ -706,6 +775,7 @@ func (sm *SessionManager) saveLocked() {
 			AgentType:           s.AgentType,
 			PastAgentSessionIDs: append([]string(nil), s.PastAgentSessionIDs...),
 			History:             append([]HistoryEntry(nil), s.History...),
+			Pins:                append([]MessagePin(nil), s.Pins...),
 			CreatedAt:           s.CreatedAt,
 			UpdatedAt:           s.UpdatedAt,
 			LastViewClosedAt:    s.LastViewClosedAt,
@@ -899,6 +969,7 @@ type SessionSnapshot struct {
 	AgentSessionID string
 	AgentType      string
 	History        []HistoryEntry
+	Pins           []MessagePin
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 	// ViewClosedAt is the persisted "last web reader left" time; zero means
@@ -912,6 +983,8 @@ func (s *Session) Snapshot() SessionSnapshot {
 	defer s.mu.Unlock()
 	hist := make([]HistoryEntry, len(s.History))
 	copy(hist, s.History)
+	pins := make([]MessagePin, len(s.Pins))
+	copy(pins, s.Pins)
 	return SessionSnapshot{
 		ID:             s.ID,
 		Name:           s.Name,
@@ -920,6 +993,7 @@ func (s *Session) Snapshot() SessionSnapshot {
 		AgentSessionID: s.AgentSessionID,
 		AgentType:      s.AgentType,
 		History:        hist,
+		Pins:           pins,
 		CreatedAt:      s.CreatedAt,
 		UpdatedAt:      s.UpdatedAt,
 		ViewClosedAt:   s.LastViewClosedAt,
@@ -953,6 +1027,26 @@ func (s *Session) SetPinned(pinned bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Pinned = pinned
+}
+
+// GetPins returns a copy of the conversation's pinned messages.
+func (s *Session) GetPins() []MessagePin {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.Pins) == 0 {
+		return nil
+	}
+	out := make([]MessagePin, len(s.Pins))
+	copy(out, s.Pins)
+	return out
+}
+
+// SetPins replaces the conversation's pinned messages under the session lock.
+// Caller persists via SessionManager.
+func (s *Session) SetPins(pins []MessagePin) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Pins = pins
 }
 
 // IsPinned reports whether the session is user-pinned.

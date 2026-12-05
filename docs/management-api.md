@@ -588,6 +588,12 @@ Returns session detail including message history.
     "active": true,
     "live": true,
     "history_count": 12,
+    "pins": [
+      {
+        "key": "assistant:1a2b3c4d",
+        "excerpt": "The build failed because …"
+      }
+    ],
     "created_at": "2026-03-10T09:00:00Z",
     "updated_at": "2026-03-10T10:30:00Z",
     "history": [
@@ -609,6 +615,33 @@ Returns session detail including message history.
 | Field   | Type    | Description                                                   |
 |---------|---------|---------------------------------------------------------------|
 | `live`  | boolean | Whether the session has an active agent process (can receive messages via `/send`) |
+| `pins`  | array   | Messages bookmarked in this conversation, in the reader's order; an empty array when nothing is pinned. `key` identifies the message as a digest of its role and text (message ids do not survive a reload); `excerpt` is the opening characters shown in the rail. |
+
+---
+
+#### PATCH /api/v1/projects/{name}/sessions/{id}
+
+Updates a session's display name, list pin, or bookmarked messages. Provide at
+least one field; `pins` replaces the whole list (send `[]` to clear it).
+
+**Body:**
+
+```json
+{
+  "name": "work",
+  "pinned": true,
+  "pins": [{ "key": "assistant:1a2b3c4d", "excerpt": "The build failed because …" }]
+}
+```
+
+| Field    | Type    | Description                                                     |
+|----------|---------|-----------------------------------------------------------------|
+| `name`   | string  | Non-empty display name; marks the session as user-named          |
+| `pinned` | boolean | Whether the session sorts first in the session list              |
+| `pins`   | array   | Bookmarks to store. Entries without a `key` are dropped; the list is capped at 100 entries with 200-character excerpts |
+
+**Response:** `{ "id": …, "name": …, "pinned": …, "pins": [...] }` with the
+values actually stored.
 
 ---
 

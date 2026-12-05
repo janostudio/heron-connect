@@ -3485,3 +3485,80 @@ func TestMgmt_SessionView_EmptyIDIsNoop(t *testing.T) {
 		t.Fatalf("empty heartbeat failed: %s", r.Error)
 	}
 }
+
+func TestMgmt_SessionPatch_Pins(t *testing.T) {
+	_, ts, e := testManagementServer(t, "tok")
+	s := e.GetSessions().GetOrCreateActive("user1")
+	sid := s.ID
+	url := ts.URL + "/api/v1/projects/test-project/sessions/" + sid
+
+	r := mgmtPatch(t, url, "tok", map[string]any{"pins": []map[string]any{
+		{"key": "assistant:1111", "excerpt": "first note"},
+		{"key": "user:2222", "excerpt": "second note"},
+	}})
+	if !r.OK {
+		t.Fatalf("patch pins failed: %s", r.Error)
+	}
+
+	// Replacing the list must be possible (unpinning the last message).
+	r = mgmtPatch(t, url, "tok", map[string]any{"pins": []map[string]any{}})
+	if !r.OK {
+		t.Fatalf("patch empty pins failed: %s", r.Error)
+	}
+	if got := e.GetSessions().FindByID(sid).GetPins(); len(got) != 0 {
+		t.Fatalf("pins after clearing = %#v", got)
+	}
+	// Clearing answers with an empty array, not null: the client reads the
+	// response back as the stored truth.
+	var cleared struct {
+		Pins []map[string]any `json:"pins"`
+	}
+	if err := json.Unmarshal(r.Data, &cleared); err != nil {
+		t.Fatalf("unmarshal patch response: %v", err)
+	}
+	if cleared.Pins == nil || len(cleared.Pins) != 0 {
+		t.Fatalf("patch response pins = %#v, want empty array", cleared.Pins)
+	}
+
+	// Put them back and read them from the session detail the chat page loads.
+	r = mgmtPatch(t, url, "tok", map[string]any{"pins": []map[string]any{
+		{"key": "assistant:1111", "excerpt": "first note"},
+	}})
+	if !r.OK {
+		t.Fatalf("patch pins failed: %s", r.Error)
+	}
+	detail := mgmtGet(t, url, "tok")
+	var d struct {
+		Pins []struct {
+			Key     string `json:"key"`
+			Excerpt string `json:"excerpt"`
+		} `json:"pins"`
+	}
+	if err := json.Unmarshal(detail.Data, &d); err != nil {
+		t.Fatalf("unmarshal detail: %v", err)
+	}
+	if len(d.Pins) != 1 || d.Pins[0].Key != "assistant:1111" || d.Pins[0].Excerpt != "first note" {
+		t.Fatalf("detail pins = %#v", d.Pins)
+	}
+}
+
+func TestMgmt_SessionPatch_PinsAndNameTogether(t *testing.T) {
+	_, ts, e := testManagementServer(t, "tok")
+	s := e.GetSessions().GetOrCreateActive("user1")
+	sid := s.ID
+
+	r := mgmtPatch(t, ts.URL+"/api/v1/projects/test-project/sessions/"+sid, "tok", map[string]any{
+		"name": "notes",
+		"pins": []map[string]any{{"key": "assistant:1111", "excerpt": "note"}},
+	})
+	if !r.OK {
+		t.Fatalf("patch failed: %s", r.Error)
+	}
+	got := e.GetSessions().FindByID(sid)
+	if got.GetName() != "notes" {
+		t.Fatalf("name = %q, want notes", got.GetName())
+	}
+	if len(got.GetPins()) != 1 {
+		t.Fatalf("pins = %#v", got.GetPins())
+	}
+}

@@ -389,6 +389,12 @@
     "fileTooBig": "File too large (>1GB)",
     "defaultSession": "Web Session",
     "jumpToLatest": "Jump to latest",
+    "pins": {
+      "title": "Pinned messages",
+      "pin": "Pin this message",
+      "unpin": "Unpin",
+      "jump": "Jump to this message"
+    },
     "time": {
       "yesterday": "Yesterday"
     },

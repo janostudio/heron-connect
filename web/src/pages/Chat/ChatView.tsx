@@ -25,6 +25,7 @@ import CommandResultPanel, { type CommandResult } from './CommandResultPanel';
 import RenameSessionModal from './RenameSessionModal';
 import SessionSharesModal from './SessionSharesModal';
 import MessageRow from './MessageRow';
+import PinnedRail from './PinnedRail';
 import ChatComposer, { type ChatComposerHandle } from './ChatComposer';
 import PromptList from './PromptList';
 import {
@@ -51,12 +52,21 @@ import {
   CHAT_COMMANDS, classifyInput, relFromFilesHref, splitFileRel, fileBrowserKey,
 } from './chatHelpers';
 import { cn, loadLS, saveLS, copyText } from '@/lib/utils';
+import {
+  pinEntry, togglePin as togglePinEntry, resolvePins,
+  pickActivePin, measurePinRows, messageKey, findMessageRow,
+  type PinnedMessage, type ResolvedPin,
+} from '@/lib/pinnedMessages';
 import { createShare, revokeShare, absoluteShareURL, type ShareInfo } from '@/api/share';
 
 // `chatCommands` produce output in the message stream (they change state);
 // the rest are handled by their own result panel.
 const chatCommands = CHAT_COMMANDS;
 const knownCommands = new Set(slashCommands.map(c => c.cmd));
+
+// Shared empty pin list, so a conversation without pins does not allocate a new
+// array on every render (which would invalidate the memoized transcript).
+const NO_PINS: PinnedMessage[] = [];
 
 // ── Transcript ───────────────────────────────────────────────
 //
@@ -82,7 +92,7 @@ const knownCommands = new Set(slashCommands.map(c => c.cmd));
 // ~50px of dead space below the input on desktop).
 const Transcript = memo(function Transcript({
   messages, typing, loading, projectName, onOpenFile, onCardAction,
-  scrollRef, onScroll, messagesEnd,
+  scrollRef, onScroll, messagesEnd, pins, flashKey, onTogglePin, canPin,
 }: {
   messages: ChatMsg[];
   typing: boolean;
@@ -93,8 +103,15 @@ const Transcript = memo(function Transcript({
   scrollRef: React.RefObject<HTMLDivElement | null>;
   onScroll: () => void;
   messagesEnd: React.RefObject<HTMLDivElement | null>;
+  pins: ResolvedPin[];
+  flashKey: string | null;
+  onTogglePin: (msg: ChatMsg) => void;
+  canPin: boolean;
 }) {
   const { t } = useTranslation();
+  // Resolve the pinned rows once per render rather than re-digesting every
+  // message inside each row.
+  const pinnedKeys = useMemo(() => new Set(pins.map((p) => p.msgKey)), [pins]);
   return (
     <div
       ref={scrollRef}
@@ -121,15 +138,22 @@ const Transcript = memo(function Transcript({
             <p className="text-xs text-gray-400 dark:text-gray-500">{t('chat.slashHint')}</p>
           </div>
         )}
-        {messages.map((msg) => (
-          <MessageRow
-            key={msg.id}
-            msg={msg}
-            projectName={projectName}
-            onOpenFile={onOpenFile}
-            onCardAction={onCardAction}
-          />
-        ))}
+        {messages.map((msg) => {
+          const key = messageKey(msg.role, msg.content);
+          return (
+            <MessageRow
+              key={msg.id}
+              msg={msg}
+              projectName={projectName}
+              onOpenFile={onOpenFile}
+              onCardAction={onCardAction}
+              pinned={pinnedKeys.has(key)}
+              highlighted={flashKey === key}
+              onTogglePin={onTogglePin}
+              canPin={canPin}
+            />
+          );
+        })}
         {typing && !messages.some(m => m.streaming) && (
           <div className="flex gap-3 justify-start">
             <div className="w-8 h-8 rounded-lg bg-accent/10 flex items-center justify-center shrink-0 mt-1">
@@ -1606,6 +1630,12 @@ export default function ChatView() {
         // the backend turn is still going — without this the composer would
         // offer "send" while the agent is mid-answer.
         setServerRunning(target.id, !!detail.running);
+        // Pins are stored with the session, so they arrive with its detail.
+        // Adopted only when the conversation changes: a later detail fetch must
+        // not undo a toggle the reader just made.
+        setPinState((prev) => (
+          prev.sessionId === detail.id ? prev : { sessionId: detail.id, pins: detail.pins ?? NO_PINS }
+        ));
       } else {
         setCurrentSession(null);
       }
@@ -1804,6 +1834,15 @@ export default function ChatView() {
   const stickToBottomRef = useRef(true);
   const scrollRafRef = useRef<number | null>(null);
 
+  // "You are here" for the pinned-message rail. `measurePinRef` is assigned
+  // below, once the resolved pins exist; `handleScroll` reaches it through the
+  // ref so its own identity (and the memoized transcript it feeds) stays stable.
+  const [spyKey, setSpyKey] = useState<string | null>(null);
+  const measurePinRef = useRef<() => void>(() => {});
+  const spyRafRef = useRef<number | null>(null);
+  const spyTailRef = useRef<number | null>(null);
+  const spyAtRef = useRef(0);
+
   // Set while WE are moving the viewport (auto-scroll / jump-to-latest), so a
   // scroll event that fires as a result of it does not get read as user intent.
   // Cleared on the next frame after the scroll has been dispatched; a scroll
@@ -1826,6 +1865,29 @@ export default function ChatView() {
   }, []);
 
   const handleScroll = useCallback(() => {
+    // Move the rail's "you are here" marker. Deliberately before the stickiness
+    // checks below: a programmatic scroll (auto-follow, a pin jump) still moves
+    // the reader, and the marker has to follow where the view ended up. Reading
+    // row geometry is not free, so a burst of scroll events is coalesced: one
+    // measurement per rAF at most every 100ms, plus a trailing one for a flick
+    // that ends before the next slot opens.
+    if (spyRafRef.current == null && performance.now() - spyAtRef.current > 100) {
+      spyRafRef.current = requestAnimationFrame(() => {
+        spyRafRef.current = null;
+        spyAtRef.current = performance.now();
+        if (spyTailRef.current != null) {
+          window.clearTimeout(spyTailRef.current);
+          spyTailRef.current = null;
+        }
+        measurePinRef.current();
+      });
+    } else if (spyTailRef.current == null) {
+      spyTailRef.current = window.setTimeout(() => {
+        spyTailRef.current = null;
+        spyAtRef.current = performance.now();
+        measurePinRef.current();
+      }, 120);
+    }
     const el = scrollRef.current;
     if (!el) return;
     // Our own scroll landing at the bottom must not be re-interpreted as a
@@ -1943,6 +2005,125 @@ export default function ChatView() {
     if (scrollRafRef.current != null) cancelAnimationFrame(scrollRafRef.current);
   }, []);
 
+  // ── Pinned messages ─────────────────────────────────────────
+  //
+  // The list belongs to the conversation and is stored with it (management API
+  // PATCH), so it is seeded from the session detail the page already loads and
+  // written back on every toggle. `sessionId` is held next to the list so a
+  // render of a switched-to conversation cannot show the previous one's pins
+  // before its detail arrives.
+  const [pinState, setPinState] = useState<{ sessionId: string; pins: PinnedMessage[] }>({
+    sessionId: '',
+    pins: NO_PINS,
+  });
+  const pins = pinState.sessionId === viewedId ? pinState.pins : NO_PINS;
+  // Mirror for the handlers, so they stay identity-stable (the memoized
+  // transcript depends on it) and can roll back after a failed write.
+  const pinsRef = useRef<PinnedMessage[]>(pins);
+  pinsRef.current = pins;
+
+  // Only a persisted conversation can hold pins: a draft has no id to store
+  // them under yet, and the window before it gets one is a few seconds.
+  const canPin = !!currentSession?.id;
+
+  const commitPins = useCallback((next: PinnedMessage[]) => {
+    const sessionId = viewedIdRef.current;
+    if (!sessionId || !projectName) return;
+    const previous = pinsRef.current;
+    // Optimistic: the rail answers the click immediately. The response then
+    // replaces the list with what was actually stored — the server bounds the
+    // list and the labels, so this is where a trimmed entry disappears instead
+    // of lingering until the next reload.
+    pinsRef.current = next;
+    setPinState({ sessionId, pins: next });
+    updateSession(projectName, sessionId, { pins: next }).then((saved) => {
+      // A newer toggle owns the state now; its own response will settle it.
+      if (saved.pins && pinsRef.current === next) {
+        pinsRef.current = saved.pins;
+        setPinState({ sessionId, pins: saved.pins });
+      }
+    }).catch(() => {
+      // Nothing was stored: put the previous list back, unless the reader has
+      // already moved on to a newer change.
+      if (pinsRef.current === next) {
+        pinsRef.current = previous;
+        setPinState({ sessionId, pins: previous });
+      }
+    });
+  }, [projectName]);
+
+  const handleTogglePin = useCallback((msg: ChatMsg) => {
+    commitPins(togglePinEntry(pinsRef.current, pinEntry(msg)));
+  }, [commitPins]);
+
+  const handleUnpin = useCallback((key: string) => {
+    commitPins(pinsRef.current.filter((p) => p.key !== key));
+  }, [commitPins]);
+
+  // A pin whose text is no longer in the transcript has nothing to jump to, so
+  // it stays out of the rail until that message shows up again.
+  const resolvedPins = useMemo(() => resolvePins(pins, messages), [pins, messages]);
+
+  // Which pin the reader is at, so the rail doubles as a table of contents
+  // instead of only a jump list. Row geometry is the only source (heights change
+  // as markdown, images and code blocks settle), so it is measured on a
+  // throttle: a scroll event fires far more often than a reader can perceive the
+  // marker moving.
+  measurePinRef.current = () => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    if (resolvedPins.length === 0) {
+      setSpyKey((prev) => (prev === null ? prev : null));
+      return;
+    }
+    const box = scroller.getBoundingClientRect();
+    const next = pickActivePin(measurePinRows(scroller, resolvedPins), box.height / 2);
+    setSpyKey((prev) => (prev === next ? prev : next));
+  };
+
+  // Pins can become resolvable (history arrives), disappear, or be added without
+  // any scrolling. Keyed on the resolved row set rather than on `resolvedPins`
+  // itself: the array is rebuilt on every message change — including each
+  // streamed delta — and measuring row geometry there would put a layout read on
+  // the streaming path for no visible benefit.
+  const pinSignature = useMemo(() => resolvedPins.map((p) => p.msgKey).join('|'), [resolvedPins]);
+  useEffect(() => {
+    measurePinRef.current();
+  }, [pinSignature]);
+
+  // The row a jump landed on, ringed for a moment so the reader can see where
+  // the view moved to. Cleared by a timer rather than by scrolling, so it
+  // survives the smooth-scroll animation.
+  const [flashKey, setFlashKey] = useState<string | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (flashTimerRef.current != null) window.clearTimeout(flashTimerRef.current);
+    if (spyRafRef.current != null) cancelAnimationFrame(spyRafRef.current);
+    if (spyTailRef.current != null) window.clearTimeout(spyTailRef.current);
+  }, []);
+
+  const handleJumpToPin = useCallback((msgKey: string) => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const target = findMessageRow(scroller, msgKey);
+    if (!target) return;
+    // The move is ours, not the reader's — same contract as the auto-scroll
+    // machinery. Stickiness is then dropped explicitly: after landing
+    // mid-transcript the view must stay where the reader put it and not chase
+    // the next streamed delta.
+    programmaticScrollRef.current = true;
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    requestAnimationFrame(() => { programmaticScrollRef.current = false; });
+    stickToBottomRef.current = false;
+    setAtBottom(false);
+    setFlashKey(msgKey);
+    // Keep the rail marker on the target while the smooth scroll runs and after
+    // the ring fades, instead of waiting for the next throttled measurement.
+    setSpyKey(msgKey);
+    if (flashTimerRef.current != null) window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => setFlashKey(null), 1600);
+  }, []);
+
   // If the bridge connection drops mid-turn, no terminal event will arrive for
   // ANY conversation — settle their local stream flags so no red stop button
   // stays stuck. `serverRunning` is intentionally left alone (see settleAll):
@@ -1974,6 +2155,9 @@ export default function ChatView() {
       if (viewedIdRef.current !== openId) return;
       seedHistory(openId, historyToMessages(detail.history || []));
       setServerRunning(openId, !!detail.running);
+      setPinState((prev) => (
+        prev.sessionId === detail.id ? prev : { sessionId: detail.id, pins: detail.pins ?? NO_PINS }
+      ));
     } catch {
       /* transient — the 5s status poll and the next frame will catch up */
     }
@@ -2429,18 +2613,32 @@ export default function ChatView() {
       </div>
 
       {/* Messages — see the Transcript component above for the scrolling /
-          memoization notes. */}
-      <Transcript
-        messages={messages}
-        typing={typing}
-        loading={loading}
-        projectName={projectName || ''}
-        onOpenFile={handleOpenFile}
-        onCardAction={handleCardAction}
-        scrollRef={scrollRef}
-        onScroll={handleScroll}
-        messagesEnd={messagesEnd}
-      />
+          memoization notes. The pinned-message rail is a sibling column rather
+          than an overlay, so it narrows the transcript instead of covering the
+          right-aligned user bubbles. */}
+      <div className="flex flex-1 min-h-0 min-w-0">
+        <Transcript
+          messages={messages}
+          typing={typing}
+          loading={loading}
+          projectName={projectName || ''}
+          onOpenFile={handleOpenFile}
+          onCardAction={handleCardAction}
+          scrollRef={scrollRef}
+          onScroll={handleScroll}
+          messagesEnd={messagesEnd}
+          pins={resolvedPins}
+          flashKey={flashKey}
+          onTogglePin={handleTogglePin}
+          canPin={canPin}
+        />
+        <PinnedRail
+          pins={resolvedPins}
+          activeKey={flashKey ?? spyKey}
+          onJump={handleJumpToPin}
+          onUnpin={handleUnpin}
+        />
+      </div>
 
       {/* Input area — see ChatComposer: it owns the draft text so typing does
           not re-render this page (and therefore the transcript).

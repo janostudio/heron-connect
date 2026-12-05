@@ -388,6 +388,12 @@
     "fileTooBig": "ファイルが大きすぎます（>1GB）",
     "defaultSession": "Web セッション",
     "jumpToLatest": "最新へ移動",
+    "pins": {
+      "title": "ピン留めしたメッセージ",
+      "pin": "このメッセージをピン留め",
+      "unpin": "ピン留めを解除",
+      "jump": "このメッセージへ移動"
+    },
     "time": {
       "yesterday": "昨日"
     },
