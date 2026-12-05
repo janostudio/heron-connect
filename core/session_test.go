@@ -1543,3 +1543,66 @@ func TestDistinctWebConversationKeysYieldDistinctSessions(t *testing.T) {
 		t.Errorf("active for keyB = %q, want %q", sm.ActiveSessionID(keyB), sB.ID)
 	}
 }
+
+func TestSessionManager_SetSessionPins_PersistsWithSession(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sessions.json")
+
+	sm1 := NewSessionManager(path)
+	s := sm1.NewSession("user1", "x")
+	pins := []MessagePin{
+		{Key: "assistant:1111", Excerpt: "first note"},
+		{Key: "user:2222", Excerpt: "second note"},
+	}
+	if ok, err := sm1.SetSessionPins(s.ID, pins); err != nil || !ok {
+		t.Fatalf("SetSessionPins() ok=%v err=%v", ok, err)
+	}
+
+	sm2 := NewSessionManager(path)
+	got := sm2.FindByID(s.ID)
+	if got == nil {
+		t.Fatal("expected session after reload")
+	}
+	loaded := got.GetPins()
+	if len(loaded) != 2 || loaded[0].Key != "assistant:1111" || loaded[1].Excerpt != "second note" {
+		t.Fatalf("pins after reload = %#v", loaded)
+	}
+}
+
+func TestSessionManager_SetSessionPins_BoundsWhatIsStored(t *testing.T) {
+	sm := NewSessionManager("")
+	s := sm.NewSession("user1", "x")
+
+	// Entries without an identity cannot be resolved to a message later.
+	// Labels are cut by runes, so a multi-byte excerpt never splits.
+	long := strings.Repeat("宽", maxMessagePinExcerpt+10)
+	ok, err := sm.SetSessionPins(s.ID, []MessagePin{
+		{Key: "  ", Excerpt: "no identity"},
+		{Key: "assistant:1111", Excerpt: long},
+	})
+	if err != nil || !ok {
+		t.Fatalf("SetSessionPins() ok=%v err=%v", ok, err)
+	}
+	pins := sm.FindByID(s.ID).GetPins()
+	if len(pins) != 1 {
+		t.Fatalf("expected the keyless entry to be dropped, got %#v", pins)
+	}
+	if n := len([]rune(pins[0].Excerpt)); n != maxMessagePinExcerpt {
+		t.Fatalf("excerpt runes = %d, want %d", n, maxMessagePinExcerpt)
+	}
+
+	// Replacing the list drops what is no longer there.
+	if _, err := sm.SetSessionPins(s.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := sm.FindByID(s.ID).GetPins(); len(got) != 0 {
+		t.Fatalf("pins after clearing = %#v", got)
+	}
+}
+
+func TestSessionManager_SetSessionPins_NotFound(t *testing.T) {
+	sm := NewSessionManager("")
+	if ok, _ := sm.SetSessionPins("nope", []MessagePin{{Key: "assistant:1111"}}); ok {
+		t.Fatal("expected false for unknown session")
+	}
+}

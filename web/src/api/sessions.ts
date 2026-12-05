@@ -78,8 +78,21 @@ export interface Session {
   match_snippet?: string;
 }
 
+/**
+ * A message the reader bookmarked inside a conversation. Stored with the
+ * session, so a bookmark follows the conversation across devices.
+ *
+ * `key` identifies the message by role and text (message ids are positional and
+ * do not survive a reload); `excerpt` is the opening characters the rail shows.
+ */
+export interface MessagePin {
+  key: string;
+  excerpt: string;
+}
+
 export interface SessionDetail extends Session {
   agent_session_id: string;
+  pins?: MessagePin[];
   history: {
     role: string;
     content: string;
@@ -143,8 +156,13 @@ export const getSession = (project: string, id: string, historyLimit?: number) =
 export const createSession = (project: string, body: { session_key: string; name?: string }) =>
   api.post<{ id: string; session_key: string; name: string }>(`/projects/${project}/sessions`, body);
 export const deleteSession = (project: string, id: string) => api.delete(`/projects/${project}/sessions/${id}`);
-export const updateSession = (project: string, id: string, body: { name?: string; pinned?: boolean }) =>
-  api.patch<{ id: string; name?: string; pinned?: boolean }>(`/projects/${project}/sessions/${id}`, body);
+export const updateSession = (
+  project: string,
+  id: string,
+  body: { name?: string; pinned?: boolean; pins?: MessagePin[] },
+) => api.patch<{ id: string; name?: string; pinned?: boolean; pins?: MessagePin[] }>(
+  `/projects/${project}/sessions/${id}`, body,
+);
 export const switchSession = (project: string, body: { session_key: string; session_id: string }) =>
   api.post(`/projects/${project}/sessions/switch`, body);
 export const sendMessage = (project: string, body: { session_key: string; message: string }) =>

@@ -388,6 +388,12 @@
     "fileTooBig": "檔案過大（>1GB）",
     "defaultSession": "Web 對話",
     "jumpToLatest": "回到最新",
+    "pins": {
+      "title": "已固定的訊息",
+      "pin": "固定這則訊息",
+      "unpin": "取消固定",
+      "jump": "跳轉到這則訊息"
+    },
     "time": {
       "yesterday": "昨天"
     },

@@ -561,10 +561,12 @@ function MsgCopyButtonInner({ text, stripFooter }: { text: string; stripFooter?:
       onClick={handleCopy}
       // Always faintly visible (not hover-only) so the copy affordance is
       // discoverable; full opacity on hover. Also works on touch devices.
-      // Anchored INSIDE the bubble's bottom-right corner: a negative bottom
-      // offset left the button straddling the bubble edge and floating in the
-      // gap before the next message, which read as a misplaced element.
-      className="absolute bottom-1 right-2 p-1 rounded-md bg-gray-100/90 dark:bg-gray-700/90 hover:bg-gray-200 dark:hover:bg-gray-600 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 opacity-60 group-hover/msg:opacity-100 transition-opacity shadow-sm"
+      // Positioned by MessageRow's action row INSIDE the bubble's bottom-right
+      // corner: a negative bottom offset left the button straddling the bubble
+      // edge and floating in the gap before the next message, which read as a
+      // misplaced element — while absolute positioning here could not share
+      // that corner with the pin button.
+      className="p-1 rounded-md bg-gray-100/90 dark:bg-gray-700/90 hover:bg-gray-200 dark:hover:bg-gray-600 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 opacity-60 group-hover/msg:opacity-100 transition-opacity shadow-sm"
       title="Copy"
     >
       {state === 'ok' ? <Check size={12} /> : state === 'fail' ? <X size={12} className="text-red-500" /> : <Copy size={12} />}
