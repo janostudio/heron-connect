@@ -1,5 +1,38 @@
 # Changelog
 
+## v1.13.0 (2026-12-05)
+
+### Added
+
+- **Messages in the web chat can be pinned.** A long conversation now has
+  bookmarks: every message bubble carries a pin button next to copy, and a rail
+  on the right lists the pinned messages by their opening characters. Clicking
+  one scrolls back to that message and rings it briefly. The rail also marks the
+  entry the reader is currently at while scrolling, so it doubles as a table of
+  contents instead of only a jump list. Clicking the pin again removes the
+  bookmark; rail entries can also be removed in place.
+- **Pins are stored with the conversation.** The session record gained a `pins`
+  field, so a bookmark follows the conversation across devices instead of living
+  in one browser. `PATCH /api/v1/projects/{name}/sessions/{id}` — previously only
+  able to change the display name and the list pin — now replaces the whole list
+  (send `[]` to clear it), and the session detail returns it. The server bounds
+  what it stores (100 entries per conversation, 200-character labels).
+
+  A pin cannot key on a message id: ids rebuilt from history are positional
+  (`hist-<n>`) and live rows carry a per-connection suffix, so the same message
+  has a different id after a reload. Pins key on the role plus a digest of the
+  text, and the rail label is the text's opening characters; when the replayed
+  text drifts past those characters the opening is matched instead, and only a
+  unique match is taken — a pin is dropped rather than sent to the wrong message.
+
+### Fixed
+
+- **The action row under a message no longer sits on top of the text.** Copy and
+  pin live in a reserved band at the bubble's bottom-right; a short message (two
+  characters) used to be covered by them.
+- **Rail labels no longer read as markdown source.** Heading marks, list bullets
+  and emphasis ticks are stripped before the label is cut.
+
 ## v1.12.2 (2026-12-04)
 
 ### Fixed
