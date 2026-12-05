@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.13.1 (2026-12-05)
+
+### Changed
+
+- **A shared file's page now has its own icon.** The standalone viewer that opens
+  when someone follows a share link used the console's favicon, so a recipient's
+  tab looked like the admin UI. It now carries the brand mark with a share badge.
+  Served at 180×180 so it stays sharp where the browser asks for 32–64 physical
+  pixels (high-density tab strips, display scaling); the console icon is
+  unchanged.
+
 ## v1.13.0 (2026-12-05)
 
 ### Added
