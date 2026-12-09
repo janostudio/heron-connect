@@ -39,6 +39,7 @@
     "run.js",
     "release-assets.js",
     "lib/resolve-binary.js",
+    "skills",
     "README.md"
   ]
 }

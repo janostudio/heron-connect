@@ -290,6 +290,15 @@ make test-fast
   `start` 会先停旧实例再用当前 toml 拉起（等效重启）；支持 launchd / systemd / Windows。
 - `scripts/sync-version.sh` — 发版后同步 skill 版本号到 heron-connect 版本。
 
+这个目录同时打进 npm 主包，`npm i -g @qinghuangniao/heron-connect` 之后就在
+`$(npm root -g)/@qinghuangniao/heron-connect/skills/` 里，不需要 clone 仓库。
+让编码 Agent 直接读到它，把 skill 目录软链到该 Agent 的 skill 目录：
+
+```bash
+ln -s "$(npm root -g)/@qinghuangniao/heron-connect/skills/heron-connect-config" \
+      ~/.codebuddy/skills/heron-connect-config   # Claude Code 改用 ~/.claude/skills
+```
+
 ---
 
 ## 项目渊源
