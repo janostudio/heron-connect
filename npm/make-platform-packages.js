@@ -8,7 +8,7 @@
 // 不再是唯一获取途径。
 //
 // 产物结构：
-//   <out>/main/                 主包：run.js + install.js + lib/
+//   <out>/main/                 主包：run.js + install.js + lib/ + skills/
 //   <out>/platform-<key>/       平台包：bin/heron-connect[.exe]，带 os/cpu 约束
 //
 // 用法：
@@ -56,6 +56,12 @@ function copyInto(source, target) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.copyFileSync(source, target);
   fs.chmodSync(target, fs.statSync(source).mode & 0o777);
+}
+
+// 目录用 cpSync 整棵复制，产物里的文件权限保持与源一致。
+function copyTree(source, target) {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.cpSync(source, target, { recursive: true, preserveTimestamps: true });
 }
 
 // release-all 产出的裸二进制以 `heron-connect-<version>-<goos>-<goarch>` 命名，
@@ -114,6 +120,11 @@ function buildMainPackage(outDir, version) {
     if (fs.existsSync(source)) copyInto(source, path.join(pkgDir, file));
   }
   copyInto(path.join(NPM_DIR, "lib", "resolve-binary.js"), path.join(pkgDir, "lib", "resolve-binary.js"));
+
+  // 配置 skill 随主包分发：装上 CLI 的人本机就有 skill 目录，不必再 clone 仓库。
+  // 只进主包，六个平台包里重复放同一份文本没有意义。
+  const skillsDir = path.join(REPO_ROOT, "skills");
+  if (fs.existsSync(skillsDir)) copyTree(skillsDir, path.join(pkgDir, "skills"));
 
   return pkgDir;
 }
